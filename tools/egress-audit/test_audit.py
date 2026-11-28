@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import shutil
 import sys
+
+sys.dont_write_bytecode = True
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -57,6 +59,17 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("stale", problems[0])
         self.assertIn(case["missing_call"], problems[0])
+
+    def test_moving_a_line_preserves_its_identity_but_replacing_it_does_not(self):
+        path = self.root / "tools/requests.sh"
+        allowed = self.allowed()
+        original = path.read_text(encoding="utf-8")
+        path.write_text("# a new header\n" + original, encoding="utf-8")
+        self.assertEqual(audit.compare(self.findings(), allowed, POLICY), [])
+        path.write_text(original.replace("/synthetic/catalog", "/synthetic/replacement", 1), encoding="utf-8")
+        problems = audit.compare(self.findings(), allowed, POLICY)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertEqual({p.split(":")[0] for p in problems}, {"unlisted", "stale"})
 
     def test_failed_read_does_not_change_inventory_and_retry_still_passes(self):
         rows = self.allowed()
