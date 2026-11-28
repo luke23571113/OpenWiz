@@ -34,5 +34,11 @@
     "variable": "OPENHANDS_API_KEY",
     "keychain": "openwiz-openhands",
     "header": "authorization-bearer"
+  },
+  "tembo": {
+    "origin": "https://api.tembo.io",
+    "variable": "TEMBO_API_KEY",
+    "keychain": "openwiz-tembo",
+    "header": "authorization-bearer"
   }
 }
