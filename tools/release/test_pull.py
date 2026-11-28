@@ -42,6 +42,8 @@ FAKE_GH = textwrap.dedent(r'''
         print("fake gh: only `gh api` is served", file=sys.stderr)
         sys.exit(98)
     method, fields, path, rest = "GET", {}, None, args[1:]
+    paginate = "--paginate" in rest
+    slurp = "--slurp" in rest
     i = 0
     while i < len(rest):
         a = rest[i]
@@ -49,6 +51,9 @@ FAKE_GH = textwrap.dedent(r'''
             method = rest[i + 1].upper(); i += 2; continue
         if a in ("-f", "-F", "--raw-field", "--field"):
             k, _, v = rest[i + 1].partition("="); fields[k] = v; i += 2; continue
+        if a in ("--paginate", "--slurp"):
+            i += 1
+            continue
         if a.startswith("-"):
             print(f"fake gh: unknown flag {a}", file=sys.stderr); sys.exit(98)
         path = a; i += 1
@@ -91,6 +96,19 @@ FAKE_GH = textwrap.dedent(r'''
     else:
         print(f"fake gh: unserved {method} {path}", file=sys.stderr); sys.exit(98)
     save()
+    page_size = min(100, int(query.get("per_page", ["30"])[0]))
+    if isinstance(out, list):
+        pages = [out[i:i + page_size] for i in range(0, len(out), page_size)] or [[]]
+        out = pages if paginate else pages[0]
+    elif method == "GET" and "workflow_runs" in out:
+        runs = out["workflow_runs"]
+        pages = [dict(out, workflow_runs=runs[i:i + page_size])
+                 for i in range(0, len(runs), page_size)] or [out]
+        out = pages if paginate else pages[0]
+    if paginate and not slurp:
+        for page in out:
+            print(json.dumps(page))
+        sys.exit(0)
     print(json.dumps(out))
 ''').lstrip()
 
@@ -238,6 +256,12 @@ class PullTest(unittest.TestCase):
         self.change("runs", [run_(12, "timed_out", "2035-01-11T00:00:00Z")])
         self.assert_pulled(self.pull(), "live-check-failed")
 
+    def test_newest_live_check_can_be_on_the_second_page(self):
+        runs = [run_(i, "success", "2035-01-11T00:00:00Z") for i in range(1, 101)]
+        self.change("runs", runs + [run_(101, "failure", "2035-01-12T00:00:00Z")])
+        ticket = self.assert_pulled(self.pull(), "live-check-failed")
+        self.assertIn(f"https://github.com/{REPO}/actions/runs/101", ticket["body"])
+
     def test_regression_reports_at_the_threshold_pull_the_release(self):
         self.change("issues", [issue(51, "2035-01-11T00:00:00Z"), issue(52, "2035-01-12T00:00:00Z")])
         ticket = self.assert_pulled(self.pull(), "regression-threshold")
@@ -253,6 +277,19 @@ class PullTest(unittest.TestCase):
         self.assertEqual(self.state()["latest"], 1)
         self.assertEqual(json.loads(self.record.read_text())["pulled"][-1],
                          {"version": "0.2.2", "last_good": "0.2.0", "reason": "live-check-failed"})
+
+    def test_previous_good_release_can_be_on_the_second_page(self):
+        latest, previous, *_ = self.state()["releases"]
+        drafts = [release(i, f"0.3.{i}", SHIPPED, draft=True) for i in range(4, 103)]
+        self.change("releases", [latest, *drafts, previous])
+        self.change("runs", [run_(12, "failure", "2035-01-11T00:00:00Z")])
+        self.assert_pulled(self.pull(), "live-check-failed")
+
+    def test_regression_threshold_counts_issues_on_the_second_page(self):
+        issues = [issue(i, "2035-01-11T00:00:00Z", pr=True) for i in range(1, 100)]
+        self.change("issues", issues + [issue(100, SHIPPED), issue(101, SHIPPED)])
+        ticket = self.assert_pulled(self.pull(), "regression-threshold")
+        self.assertIn(f"https://github.com/{REPO}/issues/101", ticket["body"])
 
     def test_a_second_run_opens_no_second_ticket(self):
         self.change("runs", [run_(12, "failure", "2035-01-11T00:00:00Z")])
@@ -317,6 +354,21 @@ class PullTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 99)
                 self.assertEqual(len(self.state()["deletions"]), before + 1)
         self.change("deletions", [])
+
+    def test_owner_note_deduplicates_on_the_second_page(self):
+        prior_comments = [{"issue": 7, "body": f"Synthetic comment {i}"} for i in range(100)]
+        self.change("comments", prior_comments)
+        self.change("runs", [run_(12, "failure", "2035-01-11T00:00:00Z")])
+        first = self.pull("no-grant")
+        self.assertEqual(first.returncode, 2, first.stderr)
+        second = self.pull("no-grant")
+        self.assertEqual(second.returncode, 2, second.stderr)
+        comments = self.state()["comments"]
+        self.assertEqual(comments[:100], prior_comments)
+        notes = comments[100:]
+        self.assertEqual(len(notes), 1, "two refused runs leave one Needs you note")
+        self.assertTrue(notes[0]["body"].startswith("Needs you: "))
+        self.assert_untouched()
 
     def test_pull_never_names_a_delete(self):
         source = PULL.read_text(encoding="utf-8").lower()
