@@ -2,7 +2,8 @@
 USAGE = '''The real-user journey bench: a fresh public repository to a first merged PR.
 
 Exit 0: a fleet pull request merged, every page agreed with GitHub and the
-repository was removed. Exit 1: any of those did not happen. Exit 2: bad input.'''
+repository was removed. Exit 1: any of those did not happen. Exit 2: bad input:
+an unparsable --agent (refused before anything is created) or fixture.'''
 
 import argparse
 import datetime
@@ -52,7 +53,12 @@ class LiveRunner:
 
     def run(self, argv, cwd=None, env=None):
         full = dict(os.environ, **(env or {}))
-        r = subprocess.run(argv, cwd=cwd, env=full, capture_output=True, text=True)
+        try:
+            r = subprocess.run(argv, cwd=cwd, env=full, capture_output=True, text=True)
+        except FileNotFoundError:
+            return 127, '', f'{argv[0]}: could not start: not found\n'
+        except OSError as e:
+            return 126, '', f'{argv[0]}: could not start: {e.strerror}\n'
         return r.returncode, r.stdout, r.stderr
 
 
@@ -180,7 +186,7 @@ def journey(runner, args, out):
             if code:
                 raise Fail(f'could not clone the repository: {first_line(err)}')
             started = runner.now()
-            code, _, err = runner.run(shlex.split(args.agent) + [prompt(repo)], cwd=clone)
+            code, _, err = runner.run(args.agent_argv + [prompt(repo)], cwd=clone)
             if code:
                 out(f'Time to first merged PR: none (the agent exited {code}: {first_line(err)})')
             else:
@@ -218,6 +224,13 @@ def main(argv=None):
     p.add_argument('--poll', type=int, default=60, help='seconds between merge checks')
     p.add_argument('--dry-run', metavar='FIXTURE_DIR', help='answer every command from FIXTURE_DIR/calls.json')
     args = p.parse_args(argv)
+    try:
+        args.agent_argv, why = shlex.split(args.agent), 'empty'
+    except ValueError as e:
+        args.agent_argv, why = [], str(e)
+    if not args.agent_argv:
+        print(f'journey: --agent is not a command: {why}', file=sys.stderr)
+        return 2
 
     def out(line):
         print(line, flush=True)

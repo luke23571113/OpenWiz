@@ -130,6 +130,7 @@ class Journey(unittest.TestCase):
 
 class Live(unittest.TestCase):
     def test_a_missing_program_is_a_failed_step_not_a_crash(self):
+        sys.dont_write_bytecode = True
         sys.path.insert(0, str(HERE))
         try:
             import journey

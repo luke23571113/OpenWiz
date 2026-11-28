@@ -15,7 +15,7 @@ python3 -I bench/real-user/journey.py --agent 'claude -p --dangerously-skip-perm
 5. **Removes the repository:** deletes it, or archives it when the delete is refused. This runs even when an earlier step failed.
 6. **Writes the row** `| Real-user | Before | Now | Pages | Run |` into `docs/bench.md` (`--bench-file`): Before is the previous row's Now, Now is the time (minutes:seconds) or `no merge`. It replaces only that row.
 
-It prints the repository, the time to the first merged PR, each page's PASS or FAIL line, how the repository was removed and the row. Exit 0 means a fleet pull request merged, every page agreed and the repository is gone; 1 means one of those did not happen (the output says which); 2 is a bad fixture.
+It prints the repository, the time to the first merged PR, each page's PASS or FAIL line, how the repository was removed and the row. Exit 0 means a fleet pull request merged, every page agreed and the repository is gone; 1 means one of those did not happen (the output says which); 2 is bad input: an `--agent` that does not split into a command (refused before the repository is created) or a bad fixture. A program that can't start (a missing `node` or agent) fails its step like any other failure, and the repository is still removed.
 
 ## Dry runs and tests
 
