@@ -443,7 +443,7 @@ class FetchTests(unittest.TestCase):
         return {path.name: path.read_bytes() for path in sorted(folder.iterdir())}
 
     def test_the_yes_shows_the_key_host_and_saves_it_for_the_key_helper(self):
-        # comment-ok: catches: a key host installed without the user seeing its address and key names, or saved in a shape the key helper ignores.
+        # comment-ok: catches: a key host installed unseen, or saved in a shape the key helper ignores.
         entry = self.key_host()
         self.publish(self.package(), FIXTURES / 'good', key_host=entry)
         err = self.assert_refused(self.add(), 'after the confirmation')
@@ -465,7 +465,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual((found, faults), ({'synthetic-host': dict(entry, header='authorization-bearer')}, {}))
 
     def test_a_key_host_another_host_uses_is_refused_at_the_yes(self):
-        # comment-ok: catches: a listing taking over a kernel or installed host's variable, keychain entry or name, so the helper would send that host's key elsewhere.
+        # comment-ok: catches: a listing reusing another host's variable, keychain entry or name.
         other, folder = self.release('synthetic-other', '2.0.0', 'e' * 40)
         self.publish(other, folder, key_host=self.key_host(variable='OTHER_HOST_KEY', keychain='synthetic-shared'))
         self.assert_ok(self.add('synthetic-other', answer='yes'))
@@ -483,7 +483,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.saved('synthetic-other'), kept)
 
     def test_a_malformed_key_host_is_refused(self):
-        # comment-ok: catches: a key host with a path, port or lowercase variable reaching the confirmation or the saved record.
+        # comment-ok: catches: a key host with a port, an extra field or a bad name being installed.
         for entry in (self.key_host(origin='https://api.example.invalid:8443'), self.key_host(variable='lower'),
                       dict(self.key_host(), header='authorization-bearer'), 'https://api.example.invalid'):
             with self.subTest(entry=entry):
@@ -509,7 +509,7 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn('key-host.json', self.saved())
 
     def test_a_failed_read_or_write_keeps_the_installed_drivers_and_a_retry_succeeds(self):
-        # comment-ok: catches: an unreadable saved key host skipped by the clash check, or a failed write leaving a half-installed driver.
+        # comment-ok: catches: a clash check skipping an unreadable record, or a half-written install.
         other, folder = self.release('synthetic-other', '2.0.0', 'e' * 40)
         self.publish(other, folder, key_host=self.key_host(variable='OTHER_HOST_KEY', keychain='synthetic-shared'))
         self.assert_ok(self.add('synthetic-other', answer='yes'))
