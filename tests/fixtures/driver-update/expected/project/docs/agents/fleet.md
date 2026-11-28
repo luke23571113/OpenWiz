@@ -1,4 +1,4 @@
-# Fleet settings
+Synthetic fleet settings.
 
 ## Roster
 

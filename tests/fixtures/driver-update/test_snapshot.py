@@ -1,30 +1,30 @@
-"""Exercise the same byte check used by either driver update outcome."""
-
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 FIXTURE = Path(__file__).resolve().parent
+TEMP_PREFIX = "synthetic-driver-update-"
 
 
 class Snapshot(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
+        scratch = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
         self.addCleanup(scratch.cleanup)
         self.state = shutil.copytree(FIXTURE / 'before', Path(scratch.name) / 'state')
 
     def check(self):
         return subprocess.run(
-            ['sh', str(FIXTURE / 'check.sh'), str(self.state / 'install'), str(self.state / 'project')],
+            [sys.executable, '-I', str(FIXTURE / 'check.py'), str(self.state / 'install'), str(self.state / 'project')],
             capture_output=True, text=True, timeout=10,
         )
 
     def assert_mismatch(self, name):
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(result.stderr, f'snapshot mismatch: {name}\n')
+        self.assertEqual(result.stderr, f'synthetic snapshot mismatch: {name}\n')
 
     def test_unmodified_state_matches(self):
         result = self.check()
@@ -37,6 +37,10 @@ class Snapshot(unittest.TestCase):
     def test_changed_host_is_refused(self):
         host = self.state / 'project/docs/agents/host.md'
         host.write_bytes(host.read_bytes().replace(b'Host: cloudroom', b'Host: local'))
+        self.assert_mismatch('host setting')
+
+    def test_missing_host_is_refused(self):
+        (self.state / 'project/docs/agents/host.md').unlink()
         self.assert_mismatch('host setting')
 
     def test_reordered_roster_is_refused(self):
