@@ -52,7 +52,13 @@ def copies(kind, ident, root, home, codex_home):
         install.path_guard(place)
         return [place] if place.is_dir() else []
     bases = [Path(codex_home) if name == 'codex' and codex_home else home / rel for name, rel, _ in harness.HARNESSES]
-    return [folder / 'skills' / ident for folder in (*bases, root) if managed(folder / 'skills' / ident)]
+    places = []
+    for base in (*bases, root):
+        place = base / 'skills' / ident
+        install.path_guard(place)
+        if managed(place):
+            places.append(place)
+    return places
 
 
 def tree(folder):
@@ -65,6 +71,10 @@ def tree(folder):
         files[rel] = (stat.S_IMODE(meta.st_mode), hashlib.sha256(path.read_bytes()).hexdigest()
                       if stat.S_ISREG(meta.st_mode) else 'not a regular file')
     return files
+
+
+def overlaps(path, others):
+    return any(path == other or path.startswith(other + '/') or other.startswith(path + '/') for other in others)
 
 
 def read_payload(kind, ident, manifest, archive):
@@ -80,11 +90,19 @@ def read_payload(kind, ident, manifest, archive):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as bundle:
         for member in bundle:
             require(member.isfile() and not member.pax_headers and MEMBER.fullmatch(member.name)
-                    and member.name not in files and member.mode in (0o600, 0o700), 'unsafe payload member')
+                    and member.mode in (0o600, 0o700), 'unsafe payload member')
+            require(not overlaps(member.name, files), 'duplicate or overlapping payload member')
             with bundle.extractfile(member) as stream:
                 files[member.name] = (member.mode, stream.read())
     require(files, 'empty payload')
     return value['version'], value['sha256'], files
+
+
+def write_staged(folder, rel, data, mode):
+    destination = folder / rel
+    for parent in reversed(destination.relative_to(folder).parents):
+        install.directory(folder / parent)
+    install.write(destination, data, mode)
 
 
 def keep(state, kind, ident, version, checksum, files):
@@ -98,8 +116,7 @@ def keep(state, kind, ident, version, checksum, files):
     staged = Path(tempfile.mkdtemp(prefix='.stage-', dir=folder.parent))
     try:
         for rel, (mode, data) in files.items():
-            (staged / rel).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            install.write(staged / rel, data, mode)
+            write_staged(staged, rel, data, mode)
         install.write(staged / DIGEST, checksum.encode())
         os.rename(staged, folder)
     finally:
@@ -127,11 +144,15 @@ def stage(place, source, shipped, wanted):
     require(not os.path.lexists(staged), f'{staged} is in the way; nothing was changed')
     live = tree(place)
     carried = [rel for rel in live if rel not in shipped]
-    require(not set(carried) & set(wanted), f'the new version would replace your own file in {place}')
+    require(not any(overlaps(rel, wanted) for rel in carried), f'the new version would replace your own file in {place}')
     require(all(live[rel][1] != 'not a regular file' for rel in carried), f'{place} holds a link; nothing was changed')
-    for rel, origin in [(rel, source / rel) for rel in wanted] + [(rel, place / rel) for rel in carried]:
-        (staged / rel).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        install.write(staged / rel, origin.read_bytes(), stat.S_IMODE(origin.lstat().st_mode))
+    staged.mkdir(mode=0o700)
+    try:
+        for rel, origin in [(rel, source / rel) for rel in wanted] + [(rel, place / rel) for rel in carried]:
+            write_staged(staged, rel, origin.read_bytes(), stat.S_IMODE(origin.lstat().st_mode))
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
     return staged
 
 
@@ -148,6 +169,7 @@ def run(action, kind, ident, root, *, state_root=None, home=None, codex_home=Non
                 and meta.st_uid == os.getuid() and meta.st_nlink == 1, 'invalid installer lock')
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = Path(state_root) if state_root else root / 'state'
+        install.path_guard(state)
         install.private(state)
         require(stat.S_IMODE(state.stat().st_mode) == 0o700, 'installer state mode must be 0700')
         places = copies(kind, ident, root, Path(home) if home else Path.home(), codex_home)
@@ -195,11 +217,15 @@ def locked(action, kind, ident, state, places, manifest, archive):
     try:
         for place in moving:
             staged.append(stage(place, source, shipped, wanted))
-        row.update(target)
-        hot_swap.write_set(record, value)
+        if action == 'swap':
+            row.update(target)
+            hot_swap.write_set(record, value)
         for place, folder in zip(moving, staged):
             exchange(folder, place)
             result['switched'].append(str(place))
+        if action == 'back':
+            row.update(target)
+            hot_swap.write_set(record, value)
     finally:
         for folder in staged:
             shutil.rmtree(folder, ignore_errors=True)
