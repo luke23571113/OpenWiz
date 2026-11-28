@@ -98,3 +98,38 @@ AssertionError: "sandbox did not come back" does not match "the key helper gave 
 Ran 5 tests in 4.023s
 
 FAILED (failures=6)
+
+Two further state probes also failed before the fix.
+======================================================================
+FAIL: test_lost_create_reply_with_deleted_conversation_allows_start_again (__main__.Driver.test_lost_create_reply_with_deleted_conversation_allows_start_again)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "adapters/openhands/test_driver.py", line 280, in test_lost_create_reply_with_deleted_conversation_allows_start_again
+    self.assertEqual((code, out), (1, {'error': 'run %s is stopped' % run, 'next': 'start a new run'}))
+AssertionError: Tuples differ: (1, {[46 chars]ff6a may have started: OpenHands Cloud has not[132 chars]it'}) != (1, {[46 chars]ff6a is stopped', 'next': 'start a new run'})
+
+First differing element 1:
+{'err[42 chars]ff6a may have started: OpenHands Cloud has not[131 chars] it'}
+{'err[42 chars]ff6a is stopped', 'next': 'start a new run'}
+
+  (1,
+-  {'error': 'run 00000000-0000-4000-8000-0000000000ff may have started: '
+?                                                      ^^^^^^^^   ^^^  --
+
++  {'error': 'run 00000000-0000-4000-8000-0000000000ff is stopped',
+?                                                      ^^   ^^^   +
+
++   'next': 'start a new run'})
+-            'OpenHands Cloud has not confirmed the previous start',
+-   'next': 'retry start to check run 00000000-0000-4000-8000-0000000000ff, or '
+-           'use `driver stop` to end it'})
+
+======================================================================
+FAIL: test_stop_preserves_a_file_that_is_not_a_valid_pending_receipt (__main__.Driver.test_stop_preserves_a_file_that_is_not_a_valid_pending_receipt)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "adapters/openhands/test_driver.py", line 288, in test_stop_preserves_a_file_that_is_not_a_valid_pending_receipt
+    self.assertEqual(self.refused('stop', run)['error'], 'the pending start for run %s is unreadable' % run)
+AssertionError: 'OpenHands Cloud has not confirmed the out[54 chars]00ff' != 'the pending start for run 00000000-0000-4[31 chars]able'
+- OpenHands Cloud has not confirmed the outcome of start for run 00000000-0000-4000-8000-0000000000ff
++ the pending start for run 00000000-0000-4000-8000-0000000000ff is unreadable

@@ -269,6 +269,27 @@ class Driver(unittest.TestCase):
         self.assertNotEqual(self.started(), run)
         self.assertEqual(self.mutations(), [('POST', path), ('POST', path)])
 
+    def test_lost_create_reply_with_deleted_conversation_allows_start_again(self):
+        self.use_host(lose_start=True)
+        path = '/api/v1/app-conversations'
+        self.host.answer('GET', path, 503, None, times=1)
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')[0], 1)
+        [run] = self.host.tasks
+        self.host.conversations[run]['deleted'] = True
+        code, out = self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')
+        self.assertEqual((code, out), (1, {'error': 'run %s is stopped' % run, 'next': 'start a new run'}))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, run + '.pending')))
+
+    def test_stop_preserves_a_file_that_is_not_a_valid_pending_receipt(self):
+        run = '00000000-0000-4000-8000-0000000000ff'
+        pending = os.path.join(self.folder, run + '.pending')
+        with open(pending, 'w') as f:
+            f.write('unrecognized state')
+        self.assertEqual(self.refused('stop', run)['error'], 'the pending start for run %s is unreadable' % run)
+        with open(pending) as f:
+            self.assertEqual(f.read(), 'unrecognized state')
+        self.assertEqual(self.mutations(), [])
+
     def test_wake_deadline_after_resume_or_poll_refuses_with_retry(self):
         loader = importlib.machinery.SourceFileLoader('driver', DRIVER)
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
