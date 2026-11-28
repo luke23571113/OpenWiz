@@ -181,32 +181,36 @@ def write_private(path, data):
         handle.write(data)
 
 
+class IntegrityRefused(Exception):
+    pass
+
+
+def integrity_check(condition, reason):
+    if not condition:
+        raise IntegrityRefused(reason)
+
+
 def download(target, folder, fetch, version=None, early=False, which=shutil.which):
     name = 'openwiz-' + target
     if early:
         found, origin, asset_fetch, release_ver = pull.published_early(target, fetch=fetch, version=version, which=which)
-        sums, raw, manifest, _ = found
-        installer.require(ARCHIVE_NAME.fullmatch(manifest['archive']), 'invalid published archive name')
-        prefix = '' if origin == 'early' else pull.BASE + 'download/v' + manifest['version'] + '/'
-        location = (pull.PRO_REPO + '/v' + release_ver + '/' + manifest['archive']
-                    if origin == 'early' else prefix + manifest['archive'])
     else:
         origin = 'public'
         asset_fetch = fetch
-        sums, raw, manifest, _ = pull.published(target, fetch, version)
-        release_ver = manifest['version']
-        installer.require(ARCHIVE_NAME.fullmatch(manifest['archive']), 'invalid published archive name')
-        prefix = pull.BASE + 'download/v' + manifest['version'] + '/'
-        location = prefix + manifest['archive']
+        found = pull.published(target, fetch, version)
+        release_ver = found[2]['version']
+    sums, raw, manifest, _ = found
+    integrity_check(ARCHIVE_NAME.fullmatch(manifest['archive']), 'invalid published archive name')
+    prefix = '' if origin == 'early' else pull.BASE + 'download/v' + manifest['version'] + '/'
     archive = asset_fetch(prefix + manifest['archive'], manifest['archive_bytes'])
-    installer.require(len(archive) == manifest['archive_bytes'], 'incomplete archive download')
-    installer.require(installer.sha(archive) == manifest['archive_sha256'], 'archive checksum mismatch at '
-                      + location)
+    integrity_check(len(archive) == manifest['archive_bytes'], 'incomplete archive download')
+    integrity_check(installer.sha(archive) == manifest['archive_sha256'], 'archive checksum mismatch')
     listed = release_sums(asset_fetch(prefix + 'SHA256SUMS', 64 * 1024))
-    for file, data in (('openwiz-%s-%s.manifest.json' % (manifest['version'], target), raw),
-                       (manifest['archive'], archive)):
-        installer.require(file in listed, 'SHA256SUMS does not list ' + file)
-        installer.require(listed[file] == installer.sha(data), 'SHA256SUMS does not match ' + file)
+    stem = 'openwiz-%s-%s' % (manifest['version'], target)
+    for file, expected, data in ((stem + '.manifest.json', stem + '.manifest.json', raw),
+                                 (manifest['archive'], stem + '.tar.gz', archive)):
+        integrity_check(file in listed, 'SHA256SUMS does not list ' + expected)
+        integrity_check(listed[file] == installer.sha(data), 'SHA256SUMS does not match ' + expected)
     folder = fresh_private(folder)
     write_private(folder / (name + '.sha256'), sums)
     write_private(folder / (name + '.manifest.json'), raw)
@@ -229,7 +233,7 @@ def release_sums(data):
     listed = {}
     for line in data.decode('ascii', 'replace').splitlines():
         match = re.fullmatch(r'([0-9a-f]{64})  ([A-Za-z0-9_.-]+)', line)
-        installer.require(match and match[2] not in listed, 'invalid SHA256SUMS line')
+        integrity_check(match and match[2] not in listed, 'invalid SHA256SUMS line')
         listed[match[2]] = match[1]
     return listed
 
@@ -624,14 +628,18 @@ def main(argv=None, fetch=None, host=None, stdout=None):
             value, code = link(args.root, args.yes, args.state_root), 0
         else:
             value, code = status(args.root, args.state_root)
-    except (installer.Refused, OSError, ValueError, KeyError, TypeError, tarfile.TarError) as refusal:
-        reason = str(refusal) if isinstance(refusal, installer.Refused) else (
+    except (IntegrityRefused, installer.Refused, OSError, ValueError, KeyError, TypeError, tarfile.TarError) as refusal:
+        reason = str(refusal) if isinstance(refusal, (IntegrityRefused, installer.Refused)) else (
             'the step could not be completed safely (%s%s)' % (type(refusal).__name__,
                                                              ': ' + refusal.strerror if getattr(refusal, 'strerror', None) else ''))
         kept = ('; the last good build and owner settings are retained'
                 if installed(getattr(args, 'root', None) or '.') else '; no build was selected or changed')
-        print(json.dumps({'schema': 'openwiz.install-error.v1', 'outcome': 'refused', 'command': args.command,
-                          'reason': reason + kept}), file=out)
+        error = {'schema': 'openwiz.install-error.v1', 'outcome': 'refused', 'command': args.command,
+                 'reason': reason + kept}
+        if isinstance(refusal, IntegrityRefused) or (args.command == 'download' and reason in (
+                'invalid published manifest checksum', 'manifest checksum mismatch')):
+            error['message'] = 'fetch integrity refused: Install line: openwiz-<version>-<target>.tar.gz'
+        print(json.dumps(error), file=out)
         return 5
     print(json.dumps(value, separators=(',', ':')), file=out)
     return code
