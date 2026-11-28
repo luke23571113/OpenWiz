@@ -53,7 +53,6 @@ CREDENTIAL_SHAPES = re.compile(
 # PRIVACY: sprite's own words (its stderr, its output on a failure) are only classified, never repeated
 SIGNED_OUT = re.compile(r'sign|login|auth|401|unauthori[sz]ed|expired|token', re.I)
 SIGN_IN = 'sign in with `sprite login` yourself'
-# contracts/fetch-integrity.v1.md: the fixed line for a failed tag, tree or installed-checkout check
 INTEGRITY_REFUSED = 'fetch integrity refused: Sprites skill install: install.sh'
 INTEGRITY = re.compile(r'refused: (?:tag v\S+ is not the pinned commit|commit \S+ is not the pinned tree|'
                        r'the installed release is not the pinned (?:commit|tree))')

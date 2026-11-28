@@ -1,7 +1,4 @@
 #!/bin/sh
-# A synthetic `git` for the Sprites install script's WizSkills steps: it never reads a network or a real repository.
-# WIZ_TAG_COMMIT is the commit the fetched tag names, WIZ_COMMIT_TREE the tree of the pinned commit, and the installer
-# leaves a checkout that reports WIZ_INSTALLED_COMMIT and WIZ_INSTALLED_TREE.
 set -eu
 here=$(dirname "$0")/..
 case "$*" in
