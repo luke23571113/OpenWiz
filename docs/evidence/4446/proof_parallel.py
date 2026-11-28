@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Proof cases for parallel execution, bounded worker pool, readable output, and fail-closed guards in ci/driver-tests.py."""
 from pathlib import Path
 import subprocess
 import sys
@@ -61,12 +60,10 @@ def update(delta):
 cur = update(1)
 try:
     deadline = time.monotonic() + 2.0
-    # Wait until at least 2 workers overlap (proves concurrency) or timeout
     while time.monotonic() < deadline:
         if peak_file.exists() and int(peak_file.read_text()) >= 2:
             break
         time.sleep(0.01)
-    # Hold briefly so any excess worker beyond --jobs 2 would also enter
     time.sleep(0.15)
     print('bounded {name}', flush=True)
 finally:
@@ -76,7 +73,6 @@ finally:
 
 class ParallelDriverTests(unittest.TestCase):
     def test_independent_drivers_run_in_parallel_by_default(self):
-        # catches: serial loop where each driver waits for the previous one to exit
         with tempfile.TemporaryDirectory(prefix='openwiz-ci2-barrier-') as state:
             peers = ['alpha', 'beta', 'gamma']
             files = {}
@@ -94,7 +90,6 @@ class ParallelDriverTests(unittest.TestCase):
             ])
 
     def test_worker_pool_is_bounded_by_jobs(self):
-        # catches: unbounded spawning of all drivers at once ignoring --jobs
         with tempfile.TemporaryDirectory(prefix='openwiz-ci2-bound-') as state:
             names = ['d1', 'd2', 'd3', 'd4']
             files = {}
@@ -108,7 +103,6 @@ class ParallelDriverTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines()[-1], 'driver-tests: ok (4 test files)')
 
     def test_out_of_order_completion_keeps_readable_sorted_output_and_exit_code(self):
-        # catches: interleaved parallel stdout/stderr or lost failure exit code
         with tempfile.TemporaryDirectory(prefix='openwiz-ci2-order-') as state:
             alpha = f"""import pathlib, sys, time
 state = pathlib.Path({state!r})
@@ -147,7 +141,6 @@ print('gamma-1', flush=True)
             ])
 
     def test_invalid_jobs_refuses_before_running_tests(self):
-        # catches: accepting --jobs 0 / negative / non-integer or silently falling back
         marker_script = 'import sys; print("SHOULD_NOT_RUN"); sys.exit(0)\n'
         files = {'adapters/abc/driver': '', 'adapters/abc/test_driver.py': marker_script}
         for bad in ('0', '-1', 'abc'):
