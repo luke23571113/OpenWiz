@@ -1,12 +1,48 @@
 use crate::models::{Family, is_id, is_model_id};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
+use std::ops::Deref;
+
+// Serde's derived struct decoders also accept positional sequences. Settings
+// requires objects at every struct boundary, including rows inside maps and lists.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a settings object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        input.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+impl<T> Deref for Object<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
     schema: String,
-    history: Vec<Snapshot>,
+    history: Vec<Object<Snapshot>>,
     #[serde(flatten)]
     current: Snapshot,
 }
@@ -14,12 +50,12 @@ struct Document {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
-    roles: Roles,
-    accounts: BTreeMap<String, Account>,
-    hosts: Hosts,
+    roles: Object<Roles>,
+    accounts: BTreeMap<String, Object<Account>>,
+    hosts: Object<Hosts>,
     drivers: BTreeMap<String, bool>,
-    budgets: BTreeMap<String, Budget>,
-    keys: BTreeMap<String, Key>,
+    budgets: BTreeMap<String, Object<Budget>>,
+    keys: BTreeMap<String, Object<Key>>,
     channels: BTreeMap<String, bool>,
     #[serde(rename = "telemetry")]
     _telemetry: bool,
@@ -42,7 +78,7 @@ struct Roles {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Role {
-    Choice(Choice),
+    Choice(Object<Choice>),
     State(String),
 }
 
@@ -51,7 +87,7 @@ enum Role {
 struct Choice {
     #[serde(flatten)]
     first: Pick,
-    fallback: Vec<Pick>,
+    fallback: Vec<Object<Pick>>,
 }
 
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,11 +106,11 @@ struct Account {
     host: String,
     reserved: bool,
     #[serde(default, deserialize_with = "profile")]
-    profile: Option<Profile>,
+    profile: Option<Object<Profile>>,
 }
 
-fn profile<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Profile>, D::Error> {
-    Profile::deserialize(input).map(Some)
+fn profile<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Object<Profile>>, D::Error> {
+    Object::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -87,9 +123,9 @@ struct Profile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hosts {
-    home: Home,
+    home: Object<Home>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    overflow: Option<Overflow>,
+    overflow: Option<Object<Overflow>>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     max_agents: Option<u64>,
     projects: BTreeMap<String, Vec<String>>,
@@ -129,8 +165,10 @@ struct Key {
     set_at: Option<String>,
 }
 
+/// Validate the settings document after the JSON input has been checked for duplicate keys.
 pub fn read<'de, D: Deserializer<'de>>(input: D) -> Result<(), &'static str> {
-    let doc = Document::deserialize(input).map_err(|_| "Invalid settings shape.")?;
+    let Object(doc) =
+        Object::<Document>::deserialize(input).map_err(|_| "Invalid settings shape.")?;
     if doc.schema != "openwiz.settings.v1" {
         return Err("Invalid settings schema.");
     }
@@ -184,7 +222,10 @@ fn check_snapshot(doc: &Snapshot) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn check_roles(roles: &Roles, accounts: &BTreeMap<String, Account>) -> Result<(), &'static str> {
+fn check_roles(
+    roles: &Roles,
+    accounts: &BTreeMap<String, Object<Account>>,
+) -> Result<(), &'static str> {
     let builder = match &roles.builder {
         Role::Choice(choice) => Family::of(&choice.first.harness),
         Role::State(_) => None,
@@ -207,7 +248,9 @@ fn check_roles(roles: &Roles, accounts: &BTreeMap<String, Account>) -> Result<()
                         return Err("Repeated settings fallback.");
                     }
                 }
-                for pick in std::iter::once(&choice.first).chain(&choice.fallback) {
+                for pick in
+                    std::iter::once(&choice.first).chain(choice.fallback.iter().map(|pick| &pick.0))
+                {
                     if !id(&pick.harness)
                         || !is_model_id(&pick.model)
                         || !safe(&pick.model)

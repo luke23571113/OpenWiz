@@ -159,7 +159,10 @@ fn settings_show_refuses_positional_arrays_for_objects() {
             &["store", "entry", "opt_in", "on", "set_at"][..],
         ),
         ("/hosts/home", &["orchestrator", "builder", "reviewer"]),
-        ("/accounts/work", &["harness", "host", "reserved", "profile"]),
+        (
+            "/accounts/work",
+            &["harness", "host", "reserved", "profile"],
+        ),
         (
             "/roles/builder/fallback/0",
             &["harness", "model", "effort", "account"],
