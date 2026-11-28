@@ -34,19 +34,19 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
 1. **Preflight.** It clones this repository at `<tag>` into a private temporary folder as `$openwiz` (`git clone --depth 1 --branch "$tag" -- https://github.com/openwizdev/OpenWiz "$openwiz"`, and only after the whole value of `<tag>` matches `v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)`) and checks this computer: Python, a supported system, free disk space, and whether `room-cli`, `gh` and `git` are installed. It reads only; anything missing comes with its next step. A missing `room-cli` never stops it: it says CloudRoom is optional, needed only if you pick it. On an Intel Mac it reads ready and notes that agents run on this computer or on boat.dev.
 
-   ```sh
+   ```sh no-run: needs the selected OpenWiz source tree and installer prerequisites
    python3 -I "$openwiz"/tools/install/install preflight
    ```
 
 2. **Verified download and install.** Before downloading or activating anything, check that the selected `<tag>` is `v0.1.1` (`<version>` is `0.1.1`, the version this guide expects); if not, stop without downloading or activating. Pass `--version "$tag"` so `download` fetches that exact release tag from GitHub (not GitHub's Latest release, which may have moved), checks the manifest against its checksum and the package's SHA-256 hash against the manifest and `SHA256SUMS`, and writes nothing to `<root>`. No Rust, Node or source build is needed. A hash proves the files are the release's files; it is not a publisher signature. A failed check changes nothing, and an earlier install keeps working.
 
-   ```sh
+   ```sh no-run: needs release downloads and a selected target
    python3 -I "$openwiz"/tools/install/install download --target <target> --dir <new private folder> --version "$tag"
    ```
 
    Check before activation that `download` printed `"outcome": "downloaded"` and `"version"` equal to `<version>` (`0.1.1`), and that `<that folder>/openwiz-<target>.manifest.json` reports `"version"` equal to `<version>` (`0.1.1`); if either differs, stop and do not run `install install`. Only after that check passes, activate the verified build:
 
-   ```sh
+   ```sh no-run: needs previously downloaded release assets and an install destination
    python3 -I "$openwiz"/tools/install/install install --assets <that folder> --target <target> --root <root>
    ```
 
@@ -56,7 +56,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
    **Early builds (OpenWiz Pro, opt-in):** with no extra flag, `install download` reads only public releases from `openwizdev/OpenWiz` and installs on the `packaged` channel. Because step 1's `$openwiz` clone is pinned to `v0.1.1` (which does not accept `--early`), OpenWiz Pro members first clone the current default branch into a separate private temporary folder (or use an installer from `0.2.0` or later once released), then pass `--early` to `install download`:
 
-   ```sh
+   ```sh no-run: needs network access to fetch the pinned OpenWiz source tree
    openwiz_early=$(mktemp -d)/OpenWiz
    git clone --depth 1 https://github.com/openwizdev/OpenWiz "$openwiz_early"
    python3 -I "$openwiz_early"/tools/install/install download --early --target <target> --dir <new private folder>
@@ -67,7 +67,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
 3. **Setup and logins.** Nothing opens in a browser by itself: the agent reads each connection with one check, run from the installed build, and reruns it after each change.
 
-   ```sh
+   ```sh no-run: needs an installed build and a chosen state directory
    OPENWIZ_STATE_DIR=<state> python3 -I -B <build>/runtime/setup/setup.py check --state-dir <state>
    ```
 
@@ -79,7 +79,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
 4. **Skills into your agents, then a restart.** Only now, with setup checked and the logins done, it copies OpenWiz's skills from that release's package (the WizSkills release recorded by `wizskills.lock` on `<tag>`) into each agent found on this computer: `~/.claude/skills` (Claude Code), `~/.codex/skills` (Codex), `~/.cursor/skills` (Cursor), `~/.config/opencode/skills` (OpenCode) and `~/.grok/skills` (Grok). A skill of yours with the same name stops the step before anything is written.
 
-   ```sh
+   ```sh no-run: needs an installed build and its pinned skills download
    python3 -I "$openwiz"/tools/install/install skills --root <root>
    ```
 
@@ -134,7 +134,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
 
 1. **Recover and verify the pinned 0.1.0 install skill** (also needed in step 5 below):
 
-   ```sh
+   ```sh no-run: needs network access to fetch the pinned skills source
    wizskills=$(mktemp -d)
    expected_commit=33eef93ba30cd8db256f6fe270e3ed28747a79bd
    expected_tree=30d1eaf27658efd8f781f98703fbbdb81bcd705d
@@ -149,7 +149,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
 
 2. **Preflight:** clone tag `v0.1.0` into a new private temporary folder and run preflight:
 
-   ```sh
+   ```sh no-run: needs network access to clone the selected OpenWiz release
    openwiz=$(mktemp -d)
    git clone --depth 1 --branch v0.1.0 -- https://github.com/openwizdev/OpenWiz "$openwiz"
    python3 -I "$openwiz"/tools/install/install preflight
@@ -157,7 +157,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
 
 3. **Verified download and install:** 0.1.0's `install download` has no `--version` and reads GitHub's Latest release (which stops being 0.1.0 once 0.1.1 is released). Select 0.1.0 explicitly from `https://github.com/openwizdev/OpenWiz/releases/download/v0.1.0/` into a new private folder (mode 700, files 600), verify the manifest names `"version": "0.1.0"` before activation, then run `install install --assets` and prove `--build-identity`:
 
-   ```sh
+   ```sh no-run: needs release downloads and a selected install target
    assets=$(mktemp -d)
    chmod 700 "$assets"
    umask 077
@@ -173,7 +173,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
 
 4. **Setup and logins:** check connections from the installed 0.1.0 build and rerun `check` after each change:
 
-   ```sh
+   ```sh no-run: needs the installed runtime and a configured state directory
    OPENWIZ_STATE_DIR=<state> python3 -I -B <build>/runtime/setup/setup.py check --state-dir <state>
    OPENWIZ_STATE_DIR=<state> python3 -I -B <build>/runtime/setup/github_login.py sign-in --state-dir <state>
    ```
@@ -182,7 +182,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
 
 5. **Skills and required `install` skill replacement:** run `install skills`, then overwrite each agent's packaged `install` skill from the verified `"$wizskills"/skills/install` folder before restarting. The 0.1.0 archive ships `install` skill `version: 0.2.0`, which tells a restarted agent to run `install open` — a command the `v0.1.0` installer rejects.
 
-   ```sh
+   ```sh no-run: needs the installed runtime and its pinned skills download
    python3 -I "$openwiz"/tools/install/install skills --root <root>
    src="$wizskills/skills/install"
    if [ "$(git -C "$wizskills" rev-parse HEAD)" != "$expected_commit" ] || [ "$(git -C "$wizskills" rev-parse HEAD:skills/install)" != "$expected_tree" ]; then
