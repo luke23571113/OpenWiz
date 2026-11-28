@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""The pack check for the fun persona family (P3 of the persona spec).
-
-Follows contracts/persona.v1.md and its schema. Run from anywhere:
-    python3 -I docs/evidence/3910/test_packs.py
-"""
 import hashlib
 from pathlib import Path
 import runpy
@@ -20,11 +15,8 @@ FIXTURES = ROOT / "contracts" / "fixtures"
 validator = runpy.run_path(str(FIXTURES / "value-meter" / "test_fixtures.py"))
 load, errors = validator["load"], validator["errors"]
 
-# The ticket's family, by folder.
 FAMILY = ("gen-z-intern", "shakespearean", "sports-play-by-play")
-# The local engine's reviewed voice registry: the three presets of
-# speech/README.md in openwizdev/WizPlugins at commit 92171691.
-REVIEWED_VOICES = {"formant-low", "formant-steady", "formant-bright"}
+WIZPLUGINS_SPEECH_PRESETS = {"formant-low", "formant-steady", "formant-bright"}
 FILES = {"persona.json", "theme.json"}
 
 
@@ -39,8 +31,7 @@ def contrast(one, other):
     return (high + 0.05) / (low + 0.05)
 
 
-def check_pack(folder, pack_id):
-    """Every problem with one pack; an unreadable pack is a problem, never a pass."""
+def pack_problems(folder, pack_id):
     try:
         schema = load(FIXTURES.parent / "persona.v1.schema.json")
         names = {entry.name for entry in folder.iterdir()}
@@ -60,7 +51,7 @@ def check_pack(folder, pack_id):
         found.append("theme id does not match its persona")
     if persona["family"] != "fun":
         found.append("family is not fun")
-    if persona["speech"]["voice_id"] not in REVIEWED_VOICES:
+    if persona["speech"]["voice_id"] not in WIZPLUGINS_SPEECH_PRESETS:
         found.append("voice_id is not in the reviewed voice registry")
     if not persona["vocabulary"]:
         found.append("vocabulary is empty")
@@ -86,7 +77,7 @@ class FunPacks(unittest.TestCase):
                 folder = PERSONAS / pack_id
                 self.assertTrue((folder / "persona.json").is_file(),
                                 f"personas/{pack_id}/persona.json is missing")
-                self.assertEqual(check_pack(folder, pack_id), [])
+                self.assertEqual(pack_problems(folder, pack_id), [])
 
     def test_names_are_distinct_and_listed(self):
         readme = PERSONAS / "README.md"
@@ -105,7 +96,7 @@ class FunPacks(unittest.TestCase):
     def test_broken_and_partial_packs_are_refused_and_left_alone(self):
         source = PERSONAS / "gen-z-intern"
         self.assertTrue(source.is_dir(), "personas/gen-z-intern/ is missing")
-        self.assertEqual(check_pack(source, "gen-z-intern"), [])
+        self.assertEqual(pack_problems(source, "gen-z-intern"), [])
         before = digests(source)
         persona_text = (source / "persona.json").read_text(encoding="utf-8")
         theme_text = (source / "theme.json").read_text(encoding="utf-8")
@@ -129,17 +120,16 @@ class FunPacks(unittest.TestCase):
                     self.assertNotEqual(text, (source / file).read_text(encoding="utf-8"))
                     copy = Path(temp) / name.replace(" ", "-") / "gen-z-intern"
                     shutil.copytree(source, copy)
-                    self.assertEqual(check_pack(copy, "gen-z-intern"), [])
+                    self.assertEqual(pack_problems(copy, "gen-z-intern"), [])
                     (copy / file).write_text(text, encoding="utf-8")
-                    self.assertTrue(check_pack(copy, "gen-z-intern"))
-                    # The retry after the failed read: the good bytes back, the check passes.
+                    self.assertTrue(pack_problems(copy, "gen-z-intern"))
                     (copy / file).write_bytes((source / file).read_bytes())
-                    self.assertEqual(check_pack(copy, "gen-z-intern"), [])
+                    self.assertEqual(pack_problems(copy, "gen-z-intern"), [], "a retry with the good bytes passes")
             missing = Path(temp) / "missing-theme" / "gen-z-intern"
             shutil.copytree(source, missing)
             (missing / "theme.json").unlink()
-            self.assertTrue(check_pack(missing, "gen-z-intern"))
-            self.assertTrue(check_pack(source, "shakespearean"))
+            self.assertTrue(pack_problems(missing, "gen-z-intern"))
+            self.assertTrue(pack_problems(source, "shakespearean"))
         self.assertEqual(digests(source), before)
 
 
