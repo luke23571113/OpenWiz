@@ -16,7 +16,7 @@ MODELS = CONTRACTS / "models.v1.md"
 VALID, INVALID = HERE / "valid", HERE / "invalid"
 ROLES = ("orchestrator", "builder", "fixer", "reviewer", "small_builder")
 RULES = {"cross_family", "reserved_in_role", "reserved_in_fallback", "key_shaped", "at_in_label",
-         "history_over_10", "unknown_field", "overflow_not_builders"}
+         "history_over_10", "unknown_field", "overflow_not_builders", "path_inside"}
 PRIVATE = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|/(?:Users|home)/|\bthr_|\b(?:proj|prj|mch|usr|acct|auto)_|"
     r"\b(?:sk-(?!syn-)|gh[pousr]_|github_pat_|xox[abprs]-|AKIA|AIza|eyJ)[A-Za-z0-9_-]{8}|-----BEGIN")
@@ -222,6 +222,81 @@ class Settings(unittest.TestCase):
             self.assertTrue(errors(value, no_key, self.schema), value)
         for value in ("work", "openwiz-devin", "claude-opus-5-5", "vendor/demo", "~/.syn-work"):
             self.assertEqual(errors(value, no_key, self.schema), [], value)
+
+    def test_long_names_with_a_dash_or_underscore_are_not_key_shaped(self):
+        base = load(VALID / "full.json")
+        cases = {
+            "project": (("hosts", "projects"), "syn-owner/customer-onboarding-automation-service-v2", ["local"]),
+            "model": (("roles", "builder"), "model", "deepseek-r1-distill-qwen-32b-instruct-v2"),
+            "effort": (("roles", "builder"), "effort", "extended-thinking-with-interleaved-tool-use"),
+            "variable": (("accounts", "work", "profile"), "variable", "OPENWIZ_CLAUDE_ENTERPRISE_CONFIG_DIRECTORY"),
+            "folder": (("accounts", "work", "profile"), "folder", "~/.config/claude-enterprise-configuration-work-profile"),
+            "entry": (("keys", "github-app"), "entry", "service/app/syn-enterprise-github-app-private-key-v2.pem"),
+            "driver": (("drivers",), "syn-enterprise-cloud-sandbox-host-name-v", False),
+            "budget": (("budgets",), "local:claude-enterprise-subscription-plan-v2-x1:work",
+                       {"amount": 1, "unit": "credits", "by": "2026-12-31T08:00:00Z"}),
+        }
+        for name, (where, key, value) in cases.items():
+            with self.subTest(name):
+                doc = json.loads(json.dumps(base))
+                node = doc
+                for part in where:
+                    node = node[part]
+                node[key] = value
+                self.assertEqual(refusals(doc, self.schema), [])
+
+    def test_an_unprefixed_base64url_credential_is_key_shaped(self):
+        base = load(VALID / "full.json")
+        secrets = ("Syn0q7X-kP2mN9-aZr4Tb-W8yLc3-Vd6Hf0-Jg5Ks1X",
+                   "Syn0q7X_kP2mN9_aZr4Tb_W8yLc3_Vd6Hf0_Jg5Ks1X",
+                   "syn0q7x3kp2mn9azr4tbw8yl-c3vd6hf0jg5ks1xu")
+        routes = {
+            "entry": (("keys", "devin"), "entry", "$.keys.devin.entry", "{}"),
+            "store path": (("keys", "github-app"), "entry", "$.keys.github-app.entry", "service/{}"),
+            "folder": (("accounts", "work", "profile"), "folder", "$.accounts.work.profile.folder", "~/{}"),
+            "model": (("roles", "builder"), "model", "$.roles.builder.model", "{}"),
+            "effort": (("roles", "builder"), "effort", "$.roles.builder.effort", "{}"),
+            "project": (("hosts", "projects"), None, "$.hosts.projects.", "syn-owner/{}"),
+        }
+        for name, (where, key, at, form) in routes.items():
+            for secret in secrets:
+                with self.subTest(name, secret=secret):
+                    self.assertTrue(errors(secret, {"$ref": "#/$defs/no_key"}, self.schema), secret)
+                    doc = json.loads(json.dumps(base))
+                    node = doc
+                    for part in where:
+                        node = node[part]
+                    if key is None:
+                        node[form.format(secret)] = ["local"]
+                    else:
+                        node[key] = form.format(secret)
+                    found = errors(doc, self.schema, self.schema)
+                    if where[0] == "roles":
+                        self.assertTrue(any(line.startswith("$.roles.builder") for line in found), found)
+                        found = errors(node, {"$ref": "#/$defs/choice"}, self.schema, "$.roles.builder")
+                    self.assertTrue(any(line.startswith(at) for line in found), found)
+
+    def test_a_path_never_leaves_its_root(self):
+        base = load(VALID / "full.json")
+        cases = [(("accounts", "work", "profile"), "folder", "$.accounts.work.profile.folder", value)
+                 for value in ("~/..", "~/.", "~/../../syn-outside", "~/./syn", "~/syn/../../syn")]
+        cases += [(("keys", "github-app"), "entry", "$.keys.github-app.entry", value)
+                  for value in ("..", ".", "../../syn/private-key.pem", "./syn", "service/../../syn",
+                                "service/.", "/syn/private-key.pem", "/")]
+        for where, key, at, value in cases:
+            with self.subTest(value):
+                doc = json.loads(json.dumps(base))
+                node = doc
+                for part in where:
+                    node = node[part]
+                node[key] = value
+                found = errors(doc, self.schema, self.schema)
+                self.assertTrue(any(line.startswith(at) for line in found), found)
+        for value in ("~/.claude-work", "~/..syn", "~/syn.d/x"):
+            with self.subTest(value):
+                doc = json.loads(json.dumps(base))
+                doc["accounts"]["work"]["profile"]["folder"] = value
+                self.assertEqual(refusals(doc, self.schema), [])
 
     def test_a_new_file_is_local_only_opt_in_off_telemetry_off_updates_ask(self):
         block = re.search(r"^## A new file\n.*?```json\n(.*?)^```$", self.text, re.M | re.S)
