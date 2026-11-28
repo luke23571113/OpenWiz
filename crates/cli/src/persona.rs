@@ -1,8 +1,26 @@
 use std::fmt;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use crate::json_once;
 
 pub const SCHEMA: &str = "openwiz.persona.v1";
+
+const PERSONA_FIELDS: [&str; 12] = [
+    "schema",
+    "id",
+    "name",
+    "family",
+    "vibe",
+    "tone",
+    "vocabulary",
+    "greeting",
+    "sign_off",
+    "error_style",
+    "docs_tone",
+    "speech",
+];
+const SPEECH_FIELDS: [&str; 2] = ["voice_id", "pace"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -19,6 +37,16 @@ impl Family {
             Self::Character => "character",
             Self::Pro => "pro",
             Self::Fun => "fun",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "film-ai" => Some(Self::FilmAi),
+            "character" => Some(Self::Character),
+            "pro" => Some(Self::Pro),
+            "fun" => Some(Self::Fun),
+            _ => None,
         }
     }
 }
@@ -55,81 +83,91 @@ pub struct Persona {
 }
 
 impl Persona {
-    pub fn from_json_bytes(_bytes: &[u8]) -> Result<Self, PersonaError> {
-        Ok(Self {
-            id: String::new(),
-            name: String::new(),
-            family: Family::FilmAi,
-            vibe: String::new(),
-            tone: String::new(),
-            vocabulary: Vec::new(),
-            greeting: String::new(),
-            sign_off: String::new(),
-            error_style: String::new(),
-            docs_tone: String::new(),
-            speech: Speech {
-                voice_id: String::new(),
-                pace: 1.0,
-            },
-        })
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, PersonaError> {
+        let value = json_once::parse(bytes, false)
+            .map_err(|err| PersonaError::InvalidJson(err.to_string()))?;
+        Self::from_value(&value)
     }
 
     pub fn from_json_str(text: &str) -> Result<Self, PersonaError> {
         Self::from_json_bytes(text.as_bytes())
     }
 
-    pub fn from_value(_value: &Value) -> Result<Self, PersonaError> {
-        Self::from_json_bytes(b"{}")
+    pub fn from_value(value: &Value) -> Result<Self, PersonaError> {
+        let obj = value
+            .as_object()
+            .ok_or(PersonaError::NotAnObject("persona"))?;
+        reject_unknown_fields(obj, &PERSONA_FIELDS, None)?;
+
+        if require_str(obj, "schema")? != SCHEMA {
+            return Err(invalid("schema", "must equal openwiz.persona.v1"));
+        }
+        let id = require_str(obj, "id")?;
+        if !is_valid_id(id) {
+            return Err(invalid("id", "must be a lowercase alphanumeric slug"));
+        }
+        let family = Family::parse(require_str(obj, "family")?)
+            .ok_or_else(|| invalid("family", "must be film-ai, character, pro or fun"))?;
+
+        Ok(Self {
+            id: id.to_owned(),
+            name: require_text(obj, "name")?.to_owned(),
+            family,
+            vibe: require_text(obj, "vibe")?.to_owned(),
+            tone: require_text(obj, "tone")?.to_owned(),
+            vocabulary: require_vocabulary(obj)?,
+            greeting: require_line(obj, "greeting")?.to_owned(),
+            sign_off: require_line(obj, "sign_off")?.to_owned(),
+            error_style: require_text(obj, "error_style")?.to_owned(),
+            docs_tone: require_text(obj, "docs_tone")?.to_owned(),
+            speech: require_speech(obj)?,
+        })
     }
 
     pub fn id(&self) -> &str {
         &self.id
     }
-
     pub fn name(&self) -> &str {
         &self.name
     }
-
     pub fn family(&self) -> Family {
         self.family
     }
-
     pub fn vibe(&self) -> &str {
         &self.vibe
     }
-
     pub fn tone(&self) -> &str {
         &self.tone
     }
-
     pub fn vocabulary(&self) -> &[String] {
         &self.vocabulary
     }
-
     pub fn greeting(&self) -> &str {
         &self.greeting
     }
-
     pub fn sign_off(&self) -> &str {
         &self.sign_off
     }
-
     pub fn error_style(&self) -> &str {
         &self.error_style
     }
-
     pub fn docs_tone(&self) -> &str {
         &self.docs_tone
     }
-
     pub fn speech(&self) -> &Speech {
         &self.speech
     }
 
-    pub fn framing_for(&self, _surface: Surface) -> Framing<'_> {
+    pub fn framing_for(&self, surface: Surface) -> Framing<'_> {
+        let before = match surface {
+            Surface::Message => self.greeting.as_str(),
+            Surface::Error => self.error_style.as_str(),
+            Surface::Help if self.greeting.is_empty() => self.docs_tone.as_str(),
+            Surface::Help => self.greeting.as_str(),
+        };
         Framing {
-            before: "",
-            after: "",
+            before,
+            after: self.sign_off.as_str(),
         }
     }
 }
@@ -184,7 +222,9 @@ impl fmt::Display for PersonaError {
             Self::NotAnObject(field) => write!(f, "{field} must be a JSON object"),
             Self::MissingField(field) => write!(f, "missing required persona field {field}"),
             Self::UnknownField(field) => write!(f, "unnamed persona style field {field}"),
-            Self::InvalidField { field, reason } => write!(f, "invalid persona field {field}: {reason}"),
+            Self::InvalidField { field, reason } => {
+                write!(f, "invalid persona field {field}: {reason}")
+            }
         }
     }
 }
@@ -192,21 +232,69 @@ impl fmt::Display for PersonaError {
 impl std::error::Error for PersonaError {}
 
 pub fn render_plain(parts: MessageParts<'_>) -> String {
-    format!("{}{}", parts.facts, parts.next_command)
+    let mut out = String::with_capacity(parts.facts.len() + parts.next_command.len() + 1);
+    out.push_str(parts.facts);
+    if !parts.facts.is_empty() && !parts.next_command.is_empty() && !parts.facts.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(parts.next_command);
+    out
 }
 
-pub fn preserve_or_fallback(_parts: MessageParts<'_>, candidate: &str) -> Rendered {
-    Rendered {
-        text: candidate.to_owned(),
-        mode: RenderMode::Styled,
+pub fn preserve_or_fallback(parts: MessageParts<'_>, candidate: &str) -> Rendered {
+    let plain = render_plain(parts);
+    let preserved = if plain.is_empty() {
+        is_safe_framing(candidate)
+    } else {
+        candidate.match_indices(&plain).any(|(start, _)| {
+            let before = &candidate[..start];
+            let after = &candidate[start + plain.len()..];
+            (before.is_empty() || before.ends_with('\n'))
+                && (after.is_empty() || plain.ends_with('\n') || after.starts_with('\n'))
+                && is_safe_framing(before)
+                && is_safe_framing(after)
+        })
+    };
+    if preserved {
+        Rendered {
+            text: candidate.to_owned(),
+            mode: RenderMode::Styled,
+        }
+    } else {
+        Rendered {
+            text: plain,
+            mode: RenderMode::PlainFallback,
+        }
     }
 }
 
-pub fn render_with_framing(parts: MessageParts<'_>, _framing: Framing<'_>) -> Rendered {
-    Rendered {
-        text: render_plain(parts),
-        mode: RenderMode::PlainFallback,
+pub fn render_with_framing(parts: MessageParts<'_>, framing: Framing<'_>) -> Rendered {
+    if !is_safe_framing(framing.before) || !is_safe_framing(framing.after) {
+        return Rendered {
+            text: render_plain(parts),
+            mode: RenderMode::PlainFallback,
+        };
     }
+    let plain = render_plain(parts);
+    let mut candidate =
+        String::with_capacity(framing.before.len() + plain.len() + framing.after.len() + 3);
+    if !framing.before.is_empty() {
+        candidate.push_str(framing.before);
+        if !framing.before.ends_with('\n') && (!plain.is_empty() || !framing.after.is_empty()) {
+            candidate.push('\n');
+        }
+    }
+    candidate.push_str(&plain);
+    if !framing.after.is_empty() {
+        if !plain.is_empty() && !plain.ends_with('\n') && !framing.after.starts_with('\n') {
+            candidate.push('\n');
+        }
+        candidate.push_str(framing.after);
+        if plain.ends_with('\n') && !framing.after.ends_with('\n') {
+            candidate.push('\n');
+        }
+    }
+    preserve_or_fallback(parts, &candidate)
 }
 
 pub fn render(persona: &Persona, surface: Surface, parts: MessageParts<'_>) -> Rendered {
@@ -220,6 +308,152 @@ pub fn render_from_json(
 ) -> Result<Rendered, PersonaError> {
     let persona = Persona::from_json_bytes(persona_json)?;
     Ok(render(&persona, surface, parts))
+}
+
+fn invalid(field: &'static str, reason: &'static str) -> PersonaError {
+    PersonaError::InvalidField { field, reason }
+}
+
+fn reject_unknown_fields(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    prefix: Option<&str>,
+) -> Result<(), PersonaError> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            let full = prefix.map_or_else(|| key.clone(), |parent| format!("{parent}.{key}"));
+            return Err(PersonaError::UnknownField(full));
+        }
+    }
+    Ok(())
+}
+
+fn require_str<'a>(
+    obj: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<&'a str, PersonaError> {
+    obj.get(field)
+        .ok_or(PersonaError::MissingField(field))?
+        .as_str()
+        .ok_or_else(|| invalid(field, "must be a string"))
+}
+
+fn require_line<'a>(
+    obj: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<&'a str, PersonaError> {
+    let text = require_str(obj, field)?;
+    is_valid_line(text)
+        .then_some(text)
+        .ok_or_else(|| invalid(field, "must be a single line"))
+}
+
+fn require_text<'a>(
+    obj: &'a Map<String, Value>,
+    field: &'static str,
+) -> Result<&'a str, PersonaError> {
+    let text = require_str(obj, field)?;
+    is_valid_text(text)
+        .then_some(text)
+        .ok_or_else(|| invalid(field, "must be non-empty single-line text"))
+}
+
+fn require_vocabulary(obj: &Map<String, Value>) -> Result<Vec<String>, PersonaError> {
+    let items = obj
+        .get("vocabulary")
+        .ok_or(PersonaError::MissingField("vocabulary"))?
+        .as_array()
+        .ok_or_else(|| invalid("vocabulary", "must be an array of text strings"))?;
+    items
+        .iter()
+        .map(|item| {
+            let word = item
+                .as_str()
+                .ok_or_else(|| invalid("vocabulary", "each entry must be a string"))?;
+            is_valid_text(word).then(|| word.to_owned()).ok_or_else(|| {
+                invalid(
+                    "vocabulary",
+                    "each entry must be non-empty single-line text",
+                )
+            })
+        })
+        .collect()
+}
+
+fn require_speech(obj: &Map<String, Value>) -> Result<Speech, PersonaError> {
+    let speech = obj
+        .get("speech")
+        .ok_or(PersonaError::MissingField("speech"))?
+        .as_object()
+        .ok_or(PersonaError::NotAnObject("speech"))?;
+    reject_unknown_fields(speech, &SPEECH_FIELDS, Some("speech"))?;
+
+    let voice_id = speech
+        .get("voice_id")
+        .ok_or(PersonaError::MissingField("speech.voice_id"))?
+        .as_str()
+        .ok_or_else(|| invalid("speech.voice_id", "must be a string"))?;
+    if !is_valid_voice_id(voice_id) {
+        return Err(invalid(
+            "speech.voice_id",
+            "must be a local voice identifier",
+        ));
+    }
+
+    let pace = speech
+        .get("pace")
+        .ok_or(PersonaError::MissingField("speech.pace"))?
+        .as_f64()
+        .ok_or_else(|| invalid("speech.pace", "must be a number between 0.5 and 2"))?;
+    if !pace.is_finite() || !(0.5..=2.0).contains(&pace) {
+        return Err(invalid("speech.pace", "must be between 0.5 and 2"));
+    }
+
+    Ok(Speech {
+        voice_id: voice_id.to_owned(),
+        pace,
+    })
+}
+
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.split('-').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+fn is_valid_line(text: &str) -> bool {
+    !text.contains(['\r', '\n'])
+}
+
+fn is_valid_text(text: &str) -> bool {
+    is_valid_line(text) && text.chars().any(|c| !c.is_whitespace())
+}
+
+fn is_valid_voice_id(voice_id: &str) -> bool {
+    let mut bytes = voice_id.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn is_safe_framing(text: &str) -> bool {
+    text.chars().all(|c| {
+        (!c.is_control() || c == '\n')
+            && !matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{180E}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FEFF}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+            )
+    })
 }
 
 #[cfg(test)]
@@ -264,8 +498,16 @@ mod tests {
         assert_eq!(persona.id(), "syn-quill-relay");
         assert_eq!(persona.name(), "Synthetic Quill Relay");
         assert_eq!(persona.family(), Family::FilmAi);
+        assert_eq!(
+            persona.vibe(),
+            "A calm station attendant with precise phrasing."
+        );
+        assert_eq!(persona.tone(), "Calm and brief.");
+        assert_eq!(persona.vocabulary(), &["relay", "ready"]);
         assert_eq!(persona.greeting(), "Ready when you are.");
         assert_eq!(persona.sign_off(), "");
+        assert_eq!(persona.error_style(), "Lead with the outcome.");
+        assert_eq!(persona.docs_tone(), "Use short explanations.");
         assert_eq!(persona.speech().voice_id(), "syn-local-voice");
         assert_eq!(persona.speech().pace(), 1.0);
 
@@ -329,9 +571,38 @@ mod tests {
             }
         }
 
-        let dup_json = br#"{"schema":"openwiz.persona.v1","id":"syn-a","id":"syn-b","name":"Syn","family":"pro","vibe":"v","tone":"t","vocabulary":[],"greeting":"","sign_off":"","error_style":"e","docs_tone":"d","speech":{"voice_id":"v1","pace":1}}"#;
+        for bad in [json!([]), json!("syn-persona"), json!(null)] {
+            assert!(matches!(
+                Persona::from_value(&bad),
+                Err(PersonaError::NotAnObject("persona"))
+            ));
+        }
+
+        let mut tagged_family = base.clone();
+        tagged_family["family"] = json!({"pro": null});
         assert!(matches!(
-            Persona::from_json_bytes(dup_json),
+            Persona::from_value(&tagged_family),
+            Err(PersonaError::InvalidField {
+                field: "family",
+                ..
+            })
+        ));
+
+        for (bad_pace, expected_ok) in [(0.49, false), (0.5, true), (2.0, true), (2.01, false)] {
+            let mut paced = base.clone();
+            paced["speech"]["pace"] = json!(bad_pace);
+            assert_eq!(Persona::from_value(&paced).is_ok(), expected_ok);
+        }
+
+        let dup_top = br#"{"schema":"openwiz.persona.v1","id":"syn-a","id":"syn-b","name":"Syn","family":"pro","vibe":"v","tone":"t","vocabulary":[],"greeting":"","sign_off":"","error_style":"e","docs_tone":"d","speech":{"voice_id":"v1","pace":1}}"#;
+        assert!(matches!(
+            Persona::from_json_bytes(dup_top),
+            Err(PersonaError::InvalidJson(_))
+        ));
+
+        let dup_speech = br#"{"schema":"openwiz.persona.v1","id":"syn-a","name":"Syn","family":"pro","vibe":"v","tone":"t","vocabulary":[],"greeting":"","sign_off":"","error_style":"e","docs_tone":"d","speech":{"voice_id":"v1","pace":1,"pace":1.5}}"#;
+        assert!(matches!(
+            Persona::from_json_bytes(dup_speech),
             Err(PersonaError::InvalidJson(_))
         ));
     }
@@ -390,6 +661,17 @@ mod tests {
             assert!(out.text[..facts_at].starts_with(expected_before));
         }
 
+        let mut quiet_greeting: Value =
+            serde_json::from_str(PERSONA_FIXTURE).expect("fixture json");
+        quiet_greeting["greeting"] = json!("");
+        quiet_greeting["sign_off"] = json!("Standing by.");
+        let quiet_persona = Persona::from_value(&quiet_greeting).expect("valid");
+        let help_out = render(&quiet_persona, Surface::Help, quoted_parts);
+        assert_eq!(help_out.mode, RenderMode::Styled);
+        assert!(help_out.text.starts_with("Use short explanations.\n"));
+        assert!(help_out.text.ends_with("Standing by.\n"));
+        assert!(help_out.text.contains(&render_plain(quoted_parts)));
+
         let no_eol = MessageParts {
             facts: "count:  02",
             next_command: "Next: openwiz ls --limit '10'",
@@ -405,6 +687,24 @@ mod tests {
         assert_eq!(
             with_after.text,
             "Ready.\ncount:  02\nNext: openwiz ls --limit '10'\nStanding by."
+        );
+
+        let empty_next = MessageParts {
+            facts: "only-fact:  1",
+            next_command: "",
+        };
+        assert_eq!(
+            render_with_framing(
+                empty_next,
+                Framing {
+                    before: "Note.",
+                    after: "Done.",
+                },
+            ),
+            Rendered {
+                text: "Note.\nonly-fact:  1\nDone.".to_owned(),
+                mode: RenderMode::Styled,
+            }
         );
     }
 
@@ -437,39 +737,42 @@ mod tests {
             assert_eq!(out.text.as_bytes(), plain.as_bytes(), "field {field}");
         }
 
-        let swapped = format!("{}{}", parts.next_command, parts.facts);
-        let out = preserve_or_fallback(parts, &swapped);
-        assert_eq!(out.mode, RenderMode::PlainFallback);
-        assert_eq!(out.text.as_bytes(), plain.as_bytes());
+        for broken in [
+            format!("{}{}", parts.next_command, parts.facts),
+            format!("{}interjected\n{}", parts.facts, parts.next_command),
+            format!("Prefix {plain}"),
+        ] {
+            let out = preserve_or_fallback(parts, &broken);
+            assert_eq!(out.mode, RenderMode::PlainFallback);
+            assert_eq!(out.text.as_bytes(), plain.as_bytes());
+        }
 
-        let interleaved = format!("{}interjected\n{}", parts.facts, parts.next_command);
-        let out = preserve_or_fallback(parts, &interleaved);
-        assert_eq!(out.mode, RenderMode::PlainFallback);
-        assert_eq!(out.text.as_bytes(), plain.as_bytes());
+        let no_eol = MessageParts {
+            facts: "fact",
+            next_command: "Next: run",
+        };
+        let fused_after = format!("{} trailing", render_plain(no_eol));
+        assert_eq!(
+            preserve_or_fallback(no_eol, &fused_after),
+            Rendered {
+                text: render_plain(no_eol),
+                mode: RenderMode::PlainFallback,
+            }
+        );
 
-        let fused = format!("Prefix {plain}");
-        let out = preserve_or_fallback(parts, &fused);
-        assert_eq!(out.mode, RenderMode::PlainFallback);
-        assert_eq!(out.text.as_bytes(), plain.as_bytes());
-
-        let ansi = render_with_framing(
-            parts,
+        for framing in [
             Framing {
                 before: "\u{001b}[31mAlert\u{001b}[0m",
                 after: "",
             },
-        );
-        assert_eq!(ansi.mode, RenderMode::PlainFallback);
-        assert_eq!(ansi.text.as_bytes(), plain.as_bytes());
-
-        let bidi = render_with_framing(
-            parts,
             Framing {
                 before: "Ready",
                 after: "\u{202E}spoof",
             },
-        );
-        assert_eq!(bidi.mode, RenderMode::PlainFallback);
-        assert_eq!(bidi.text.as_bytes(), plain.as_bytes());
+        ] {
+            let out = render_with_framing(parts, framing);
+            assert_eq!(out.mode, RenderMode::PlainFallback);
+            assert_eq!(out.text.as_bytes(), plain.as_bytes());
+        }
     }
 }
