@@ -75,7 +75,7 @@ First differing element 0:
 -   'fail stop: not run: start failed',
     'pass token: no login or token passed through the driver, and on start, wake '
     'and stop the warp-oz key reached its host only from the key helper, in its '
-    'header']) : 
+    'header']) :
 
 ======================================================================
 FAIL: test_start_wake_and_stop_are_warps_documented_calls (__main__.Driver.test_start_wake_and_stop_are_warps_documented_calls)

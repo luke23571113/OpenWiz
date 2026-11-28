@@ -2,7 +2,7 @@
 # SECURITY: every Warp Oz call goes through the kit's key helper (driver v1 N4). This file sends it only a host name,
 # a method, a path and a body, never a key or an address, and never reads the key itself. The harness login is a
 # secret Warp holds: the driver sends only its name.
-import fcntl, json, os, re, subprocess, sys
+import fcntl, hashlib, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, '..', '..', 'kernel', 'driver-kit', 'hostkey.py')
@@ -15,8 +15,9 @@ START = {'repository': r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}', 'ticket':
          'model': r'(?=.{1,100}$)[A-Za-z0-9][A-Za-z0-9 ._:@+-]*(/[A-Za-z0-9][A-Za-z0-9 ._:@+-]*)*'}
 WARP_RUN_UUID = r'[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 RUN = {'run': WARP_RUN_UUID}
-# SECURITY: Apply the driver kit's credential shapes to model IDs without reading any credential value.
-MODEL_CREDENTIAL = re.compile(
+# SECURITY: Apply the driver kit's credential shapes to every value the user sets that goes into the create request
+# (the model id, the harness login's name and the environment id), so a pasted credential never reaches Warp.
+CREDENTIAL = re.compile(
     r'\b(?:[a-z_]*token|[a-z_]*key|secret|password|passwd|pwd|sig|signature|auth|credentials?)\s*='
     r'|\b(?:password|passwd|secret|token)\s*:\s*\S|\bbearer\s+\S'
     r'|\bgh[pousr]_[A-Za-z0-9]{8,}|\bgithub_pat_|\bAKIA[0-9A-Z]{16}\b'
@@ -26,7 +27,8 @@ MODEL_CREDENTIAL = re.compile(
 EFFORT = r'[a-z][a-z0-9-]{0,19}'
 REASONING_LEVELS = {'codex': ('low', 'medium', 'high', 'xhigh')}
 UNCERTAIN_CREATE = ('look in Warp for a new run on this ticket and cancel it there (or keep it and track it by hand), '
-                    'then start again: retrying now can start a second run')
+                    'then remove %s from the driver\'s state folder and start again: until then every start for this '
+                    'ticket is refused, so a retry cannot start a second run')
 REFUSED_BEFORE_SENDING = ('no key in either ', 'the key in ', "the kit's fake host gave no test key",
                           'OPENWIZ_HOSTKEY_TEST_ORIGIN is not', 'the helper runs only in', 'native TLS loaded',
                           'kernel/driver-kit/hosts.json is not', 'host is not in kernel/driver-kit/hosts.json',
@@ -43,6 +45,10 @@ SAVE = 'make OPENWIZ_WARP_OZ_STATE (or ~/.local/state/openwiz-warp-oz) a folder 
 
 
 class Refused(Exception):
+    pass
+
+
+class UnknownStart(Refused):
     pass
 
 
@@ -80,6 +86,9 @@ def named(variable, what):
     if not NAME.fullmatch(value):
         raise Refused('%s is not set to %s' % (variable, what), 'set %s as adapters/warp-oz/README.md says'
                       % variable)
+    if CREDENTIAL.search(value):
+        raise Refused('%s looks like a credential' % variable, 'set %s to the name Warp shows, never a secret\'s '
+                      'value; if that name itself looks like a credential, rename it in Warp' % variable)
     return value
 
 
@@ -100,8 +109,31 @@ def config(req):
     return out
 
 
+def block_later_starts_until_this_outcome_is_known(req):
+    ticket = {'repository': req['repository'], 'ticket': req['ticket'], 'skill': req['skill']}
+    mark = 'unknown-start-' + hashlib.sha256(json.dumps(ticket, sort_keys=True).encode()).hexdigest()[:16]
+    reconcile = UNCERTAIN_CREATE % mark
+    try:
+        os.makedirs(STATE, mode=0o700, exist_ok=True)
+        with open(os.open(os.path.join(STATE, mark), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+            json.dump(ticket, f)
+    except FileExistsError:
+        raise Refused('an earlier start for this ticket is still running or its outcome is unknown, so nothing was '
+                      'sent to Warp', reconcile)
+    except OSError:
+        raise Refused('the driver cannot save runs in its state folder; nothing was started', SAVE)
+    return mark, reconcile
+
+
+def clear(mark):
+    try:
+        os.remove(os.path.join(STATE, mark))
+    except OSError:
+        pass
+
+
 def unknown_create(why):
-    return Refused('the new run\'s outcome is unknown: ' + why, UNCERTAIN_CREATE)
+    return UnknownStart('the new run\'s outcome is unknown: ' + why)
 
 
 def ask(method, path, body=None, creating=False):
@@ -212,16 +244,11 @@ def cancel(run):
 
 def start():
     req = read(START, {'effort': EFFORT})
-    if MODEL_CREDENTIAL.search(req['model']):
+    if CREDENTIAL.search(req['model']):
         raise Refused('the model looks like a credential',
                       'choose a model id for this harness and keep credentials out of the request')
     body = {'prompt': prompt(req, False), 'config': config(req)}
-    try:
-        os.makedirs(STATE, mode=0o700, exist_ok=True)
-        pending = os.path.join(STATE, 'starting-%d' % os.getpid())
-        save(pending, {})
-    except OSError:
-        raise Refused('the driver cannot save runs in its state folder; nothing was started', SAVE)
+    mark, reconcile = block_later_starts_until_this_outcome_is_known(req)
     try:
         status, answer = ask('POST', RUNS, body, creating=True)
         if 400 <= status < 500 and status != 408:
@@ -232,21 +259,22 @@ def start():
         run = answer.get('run_id') if isinstance(answer, dict) else None
         if not (isinstance(run, str) and re.fullmatch(WARP_RUN_UUID, run)):
             raise unknown_create('Warp answered no run id the driver can keep')
-    finally:
         try:
-            os.remove(pending)
+            save(os.path.join(STATE, run + '.json'), {'request': req, 'stopped': False, 'ended': False})
         except OSError:
-            pass
-    try:
-        save(os.path.join(STATE, run + '.json'), {'request': req, 'stopped': False, 'ended': False})
-    except OSError:
-        try:
-            ended = cancel(run)
-        except Refused:
-            ended = False
-        raise Refused('the driver could not save run %s, %s; its outcome is unknown'
-                      % (run, 'so it cancelled it' if ended else 'and could not cancel it'),
-                      'cancel it in Warp if it still runs, and read the ticket before you start again')
+            try:
+                cancel(run)
+            except Refused:
+                raise UnknownStart('the driver could not save run %s, and could not cancel it; its outcome is '
+                                   'unknown' % run)
+            raise Refused('the driver could not save run %s, so it cancelled it; its outcome is unknown' % run,
+                          'read the ticket before you start again')
+    except UnknownStart as e:
+        raise Refused(e.args[0], reconcile)
+    except Refused:
+        clear(mark)
+        raise
+    clear(mark)
     return {'run': run}
 
 

@@ -28,7 +28,7 @@ First differing element 0:
     'pass stop: the run ended, and a wake after it is refused',
     'pass token: no login or token passed through the driver, and on start, wake '
     'and stop the warp-oz key reached its host only from the key helper, in its '
-    'header']) : 
+    'header']) :
 
 ======================================================================
 FAIL: test_version_lists_effort_and_schema_is_the_kits_own (__main__.Driver.test_version_lists_effort_and_schema_is_the_kits_own)
