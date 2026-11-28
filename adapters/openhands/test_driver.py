@@ -215,6 +215,83 @@ class Driver(unittest.TestCase):
         self.assertEqual(self.driver('stop', {'run': run}), (0, {'run': run, 'stopped': True}))
         self.assertTrue(self.host.conversations[run]['deleted'])
 
+    def test_rate_limited_create_allows_start_again(self):
+        path = '/api/v1/app-conversations'
+        self.host.answer('POST', path, 429, None, times=1)
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')[0], 1)
+        code, out = self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['run'], next(iter(self.host.conversations)))
+        self.assertEqual(self.mutations(), [('POST', path), ('POST', path)])
+
+    def test_stop_clears_pending_only_after_both_lookups_confirm_absence(self):
+        path = '/api/v1/app-conversations'
+        self.host.answer('POST', path, 503, None, times=1)
+        code, out = self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')
+        self.assertEqual(code, 1, out)
+        run = re.search(UUID, out['error']).group(0)
+        pending = os.path.join(self.folder, run + '.pending')
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')[0], 1)
+        self.host.answer('GET', path + '/start-tasks/search', 503, None, times=1)
+        self.refused('stop', run)
+        self.assertTrue(os.path.isfile(pending))
+        self.assertEqual(self.driver('stop', {'run': run}), (0, {'run': run, 'stopped': True}))
+        self.assertFalse(os.path.exists(pending))
+        code, out = self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['run'], next(iter(self.host.conversations)))
+        self.assertEqual(self.mutations(), [('POST', path), ('POST', path)])
+
+    def test_lost_create_reply_recovers_working_task_without_second_create(self):
+        self.use_host(lose_start=True, starting_lookups=100)
+        path = '/api/v1/app-conversations'
+        self.host.answer('GET', path, 503, None, times=1)
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')[0], 1)
+        [run] = self.host.tasks
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0'), (0, {'run': run}))
+        self.assertEqual(self.host.tasks[run]['status'], 'WORKING')
+        self.assertFalse(os.path.exists(os.path.join(self.folder, run + '.pending')))
+        self.assertEqual(self.mutations(), [('POST', path)])
+
+    def test_lost_create_reply_with_failed_task_allows_start_again(self):
+        self.use_host(lose_start=True, starting_lookups=100)
+        path = '/api/v1/app-conversations'
+        self.host.answer('GET', path, 503, None, times=1)
+        self.assertEqual(self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')[0], 1)
+        [run] = self.host.tasks
+        self.host.answer('GET', path + '/start-tasks/search', 200,
+                         {'items': [{'status': 'ERROR', 'app_conversation_id': run}]}, times=1)
+        code, out = self.driver('start', START, OPENWIZ_OPENHANDS_WAIT='0')
+        self.assertEqual((code, out), (1, {'error': 'run %s never started on OpenHands Cloud' % run,
+                                           'next': 'start a new run'}))
+        self.assertFalse(os.path.exists(os.path.join(self.folder, run + '.pending')))
+        self.host.lose_start = False
+        self.assertNotEqual(self.started(), run)
+        self.assertEqual(self.mutations(), [('POST', path), ('POST', path)])
+
+    def test_wake_deadline_after_resume_or_poll_refuses_with_retry(self):
+        loader = importlib.machinery.SourceFileLoader('driver', DRIVER)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        run = '00000000-0000-4000-8000-0000000000ff'
+        for sandbox_status in ('PAUSED', 'RUNNING'):
+            with self.subTest(sandbox_status=sandbox_status):
+                clock = [0]
+                conv = {'sandbox_status': sandbox_status, 'sandbox_id': 'sandbox-synthetic-0'}
+                def act(*args, timeout, **kwargs):
+                    if timeout <= 0:
+                        raise module.Refused('the key helper gave no answer')
+                    if args[2].endswith('/resume'):
+                        clock[0] = 100
+                    return 409, None
+                def sleep(_):
+                    clock[0] = 100
+                with patch.object(module.time, 'monotonic', lambda: clock[0]), \
+                        patch.object(module.time, 'sleep', sleep), patch.object(module, 'act', act), \
+                        patch.object(module, 'conversation', side_effect=module.Refused('the key helper gave no answer')):
+                    with self.assertRaisesRegex(module.Refused, 'sandbox did not come back'):
+                        module.send(run, conv, {}, 100)
+
     def test_teardown_without_proc(self):
         with patch.object(os, 'listdir', side_effect=FileNotFoundError):
             self.tearDown()
