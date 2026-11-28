@@ -1,5 +1,3 @@
-"""Check the documented V4 handoff examples against the consumer's inputs."""
-
 import json
 from pathlib import Path
 import re

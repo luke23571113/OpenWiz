@@ -72,9 +72,11 @@ pass stop: run-syn1 stopped
 The runner treats missing, incomplete or failing kit output as a failure even
 if the step exits 0. Only the runner may request the settings change. After
 all three successful steps and 5 of 5, it calls
-`openwiz settings set drivers.<driver> on`. A failed settings write is an
-install failure and triggers cleanup. On success, report the result, the five
-kit lines and how to turn the driver off with
-`openwiz settings set drivers.<driver> off`.
+`openwiz settings set drivers.<driver> true --by 'Wiz chat'`. The
+[settings command contract](https://github.com/openwizdev/OpenWiz/blob/main/contracts/settings-cli.v1.md#forms) defines
+the Boolean value and the change source. A failed settings write is an install
+failure and triggers cleanup. On success, report the result, the five kit lines
+and how to turn the driver off from Wiz chat with
+`openwiz settings set drivers.<driver> false --by 'Wiz chat'`.
 
 This interface grants no authority to run a step against a live host.
