@@ -98,8 +98,8 @@ REASONS = {
         "schema.json does not match this build's driver kit",
         "run openwiz update, or install a driver release made with this build's kit"),
     'readme': (
-        'the README does not declare one login line and one abilities line',
-        'do not use this release; its README must name the login and the abilities'),
+        'the README has invalid driver, login or abilities declarations',
+        'do not use this release; its README must declare the driver, login and abilities in plain text'),
     'asset-repository': (
         "the asset URL is not this repository's release",
         "do not use this listing; its asset must be the repository's own driver.tar.gz"),
@@ -416,13 +416,17 @@ def judge(package, manifest, archive, kit_schema):
 
 def readme_of(data, driver):
     try:
-        lines = data.decode('utf-8').splitlines()
+        lines = data.decode('utf-8').replace('\r\n', '\n').split('\n')
     except UnicodeError:
         return None
     names = [line[len('Driver: '):] for line in lines if line.startswith('Driver: ')]
     logins = [line[len('Login: '):] for line in lines if line.startswith('Login: ')]
     abilities = [line[len('Abilities: '):] for line in lines if line.startswith('Abilities: ')]
     if names != [driver] or len(logins) != 1 or len(abilities) != 1:
+        return None
+    if not logins[0].strip() or any(
+            ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f
+            for value in (logins[0], abilities[0]) for char in value):
         return None
     can = [part.strip() for part in abilities[0].split(',')]
     if not can or any(not part for part in can):
