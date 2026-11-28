@@ -22,13 +22,19 @@ with TemporaryDirectory() as directory:
     checked = subprocess.run(
         [sys.executable, "-I", root / "tools/launch/check_posts.py", kit,
          "--changelog", changelog],
-        check=True, capture_output=True, text=True,
+        capture_output=True, text=True,
     )
+    if checked.returncode:
+        raise SystemExit(checked.stderr.strip())
     if checked.stdout.strip() != "Checked 2 launch post(s).":
         raise SystemExit("The launch checker did not check both drafts.")
     print(checked.stdout.strip())
 
-subprocess.run(
+commands = subprocess.run(
     [sys.executable, "-I", "tools/docs-commands/docs_commands.py", article.relative_to(root)],
-    check=True, cwd=root,
+    capture_output=True, text=True, cwd=root,
 )
+print(commands.stdout, end="")
+outcomes = [line.partition(" ")[0] for line in commands.stdout.splitlines()]
+if commands.returncode or outcomes != ["PASS", "SKIP"]:
+    raise SystemExit("Expected one passing preflight and one documented live-only command.")
