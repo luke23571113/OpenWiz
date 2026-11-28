@@ -128,6 +128,8 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
     let matrix = [
         ("settings.show", "--json"),
         ("settings.set", "--by --json"),
+        ("settings.undo", "--by --json"),
+        ("settings.history", "--json"),
         ("help", "--json"),
         ("help.agent", "--agent"),
         ("ls", "-l -a --hidden --limit --offset --json --help"),
@@ -364,6 +366,24 @@ fn cp1_advertised_flags_are_accepted_by_the_shipped_public_parsers() {
                 }
                 continue;
             }
+            "settings.undo" => {
+                for flag in command["flags"].as_array().unwrap() {
+                    let mut args = vec!["settings", "undo", "--by", "Wiz chat"];
+                    if flag == "--json" {
+                        args.push("--json");
+                    }
+                    assert_eq!(Sandbox::new().run(&args).status.code(), Some(3));
+                }
+                continue;
+            }
+            "settings.history" => {
+                for flag in command["flags"].as_array().unwrap() {
+                    let output =
+                        Sandbox::new().run(&["settings", "history", flag.as_str().unwrap()]);
+                    assert_eq!(output.status.code(), Some(3));
+                }
+                continue;
+            }
             "settings.show" => {
                 for flag in command["flags"].as_array().unwrap() {
                     let output = Sandbox::new().run(&["settings", "show", flag.as_str().unwrap()]);
@@ -530,6 +550,8 @@ fn cp1_catalogue_is_discoverable_without_sources_or_state() {
         [
             "settings.show",
             "settings.set",
+            "settings.undo",
+            "settings.history",
             "help",
             "help.agent",
             "ls",
