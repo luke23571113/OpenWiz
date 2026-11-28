@@ -46,6 +46,7 @@ KEY_HOST = {
     'keychain': re.compile(r'[a-z0-9]+(?:[.-][a-z0-9]+)*'),
 }
 KEY_HOST_FILE = 'key-host.json'
+KEY_HOST_LIMIT = 1 << 16
 KERNEL_HOSTS = 'kernel/driver-kit/hosts.json'
 TRUST_FILE = 'approval-source'
 ASSET_HOSTS = frozenset({
@@ -922,11 +923,47 @@ def add(name, root, build, commit, answer, client):
     if kind == 'core':
         raise Refused('this host is a core driver in the selected build',
                       "use the build's copy; nothing was downloaded")
+    if kind == 'pin':
+        key_host = pinned_key_host(root, name)
     kit = build_kit(build)
     checked = prepare(package, publisher, kind, client, kit['kernel/driver-kit/schema.json'], date, key_host)
     refuse_key_host_clash(checked, kit, saved_key_hosts(root, replacing=name))
     gate(checked, answer, False)
     return place(root, kit, checked)
+
+
+def private_record(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_uid != os.getuid()
+                or meta.st_nlink != 1 or meta.st_size > KEY_HOST_LIMIT):
+            raise ValueError('not a private regular file')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            raw = stream.read(KEY_HOST_LIMIT + 1)
+    finally:
+        os.close(fd)
+    return load_json(raw)
+
+
+def closed_strings(value, fields):
+    return isinstance(value, dict) and set(value) == set(fields) and all(isinstance(value[k], str) for k in fields)
+
+
+def saved_key_host(folder):
+    path = folder / KEY_HOST_FILE
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        record, approval = private_record(path), private_record(folder / 'approval.json')
+    except (OSError, UnicodeError, ValueError):
+        record = approval = None
+    if (not isinstance(record, dict) or set(record) != {'approval', 'key_host'}
+            or not closed_strings(record['approval'], APPROVAL_FIELDS) or not key_host_shape(record['key_host'])
+            or not closed_strings(approval, APPROVAL_FIELDS) or record['approval'] != approval):
+        raise Refused('the saved key host for %s could not be read' % folder.name,
+                      'add that driver again, or remove its folder; nothing was installed')
+    return record['key_host']
 
 
 def saved_key_hosts(root, replacing=None):
@@ -939,21 +976,23 @@ def saved_key_hosts(root, replacing=None):
     private(drivers)
     saved = {}
     for child in sorted(drivers.iterdir(), key=lambda item: item.name):
-        path = child / KEY_HOST_FILE
         if child.name.startswith('.') or child.is_symlink() or not child.is_dir() or child.name == replacing:
             continue
-        if not path.exists() and not path.is_symlink():
-            continue
-        try:
-            record = load_json(read_regular(path, KEY_HOST_FILE).decode('utf-8'))
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, Refused):
-            record = None
-        if not isinstance(record, dict) or set(record) != {'approval', 'key_host'} or not key_host_shape(
-                record['key_host']):
-            raise Refused('the saved key host for %s could not be read' % child.name,
-                          'add that driver again, or remove its folder; nothing was installed')
-        saved[child.name] = record['key_host']
+        entry = saved_key_host(child)
+        if entry is not None:
+            saved[child.name] = entry
     return saved
+
+
+def pinned_key_host(root, name):
+    folder = root / 'drivers' / name
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        return saved_key_host(folder)
+    except Refused as refused:
+        raise Refused(refused.error, 'a pin carries no key host, so remove that driver\'s folder and add it again; '
+                      'nothing was installed')
 
 
 def refuse_key_host_clash(checked, kit, saved):
@@ -1041,6 +1080,8 @@ def update(root, build, commit, client):
             unchanged.append(previous)
             continue
         package, publisher, kind, date, key_host = found
+        if kind == 'pin':
+            key_host = saved.get(name)
         if not package_shape(package):
             raise Refused('the package block is malformed',
                           'do not install this listing; its package block does not match the contract')

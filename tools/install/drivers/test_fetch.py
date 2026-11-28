@@ -594,6 +594,13 @@ class FetchTests(unittest.TestCase):
         self.assert_ok(self.add())
         self.assertEqual(json.loads(record.read_text())['key_host'], entry)
         self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
+        record.chmod(0o644)
+        kept = self.saved()
+        self.assert_refused(self.add(), "remove that driver's folder")
+        self.assertEqual(self.saved(), kept)
+        record.chmod(0o600)
+        self.assert_ok(self.add())
+        self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
 
 if __name__ == '__main__':
     unittest.main()

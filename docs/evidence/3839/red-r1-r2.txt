@@ -1,3 +1,7 @@
+# Red for review R1 and R2: the new tests against the fetcher at 9f27e9a (synthetic fixtures, loopback only)
+
+$ python3 -I tools/install/drivers/test_fetch.py -k refuses_a_saved -k pin_keeps
+
 FFFFF
 ======================================================================
 FAIL: test_a_pin_keeps_the_approved_key_host_for_the_key_helper (__main__.FetchTests.test_a_pin_keeps_the_approved_key_host_for_the_key_helper)
