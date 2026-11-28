@@ -103,3 +103,21 @@ Phone target, 390 CSS px equivalent, an independent narrow, tall, full-page comp
 ```text
 Desktop target, 1440 CSS px equivalent, an independent wide 16:10 composition. Center a roomy, roughly 1240px-wide thread comparison. Put the heading and shared owner bubble at the top, then three equal side-by-side columns with aligned state cards and 24px gaps. Keep the Later column intentionally short. Limit gratuitous empty space above and below the thread. The gold button sits below the proof in the middle column only. No outer monitor frame.
 ```
+
+## Target review
+
+- [Phone PNG](add-a-driver-phone.png), 390 × 1053. The alternatives stack
+  without clipping. The publish action follows proof in the middle section.
+- [Desktop PNG](add-a-driver-desktop.png), 1440 × 901. The alternatives read
+  top to bottom in three columns. The left column ends after its source link.
+- In both targets, the three API checks show underlined source labels.
+  The later reply has no build, proof or publish control. Only the middle
+  reply has a publish button, below the 5-of-5 result and cleanup status.
+  The rightmost or final reply ends in plain text.
+- In the final PNGs, sampled subdued text reads 8.36:1 on phone and 9.27:1 on
+  desktop against the card surface. Sampled button text reads 10.54:1 and
+  10.87:1 against the gold fill. The fill against the card reads 10.05:1 and
+  9.89:1. These are spot checks of raster colours.
+
+The raster proofs cover the visible copy and order. Browser contrast, keyboard
+focus, link navigation and publishing behaviour require implementation evidence.
