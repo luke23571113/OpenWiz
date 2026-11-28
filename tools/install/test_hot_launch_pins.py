@@ -21,7 +21,6 @@ def selection():
 
 
 class LaunchPins(unittest.TestCase):
-    # catches: a snapshot that omits a kind or emits a record other than the contract's at-start shape
     def test_four_kinds_emit_the_at_start_record(self):
         pins = hot_launch_pins.snapshot(selection())
         self.assertEqual(pins.record, dict(
@@ -30,7 +29,6 @@ class LaunchPins(unittest.TestCase):
         for c in selection():
             self.assertEqual(pins.path(c['kind'], c['id']), c['path'])
 
-    # catches: a lazy snapshot that resolves versions or paths from the live selection on each lookup
     def test_later_selection_changes_leave_the_old_snapshot_unchanged(self):
         source = selection()
         old = hot_launch_pins.snapshot(source)
@@ -47,21 +45,18 @@ class LaunchPins(unittest.TestCase):
         self.assertEqual(new.record['components'][0]['version'], '0.2.4')
         self.assertEqual(new.path('kernel', 'kernel'), '/state/builds/kernel/0.2.4')
 
-    # catches: a returned record that is the snapshot's own storage, so a caller edit changes the pins
     def test_editing_a_returned_record_does_not_change_the_snapshot(self):
         pins = hot_launch_pins.snapshot(selection())
         pins.record['components'][0]['version'] = '9.9.9'
         pins.record['components'].clear()
         self.assertEqual(pins.record['components'][0]['version'], '0.2.3')
 
-    # catches: a duplicate identity silently keeping the first or last version
     def test_duplicate_identity_is_refused(self):
         source = selection()
         source.append(dict(source[0], version='0.2.4', path='/state/builds/kernel/0.2.4'))
         with self.assertRaisesRegex(Refused, 'duplicate'):
             hot_launch_pins.snapshot(source)
 
-    # catches: a lookup of an unpinned component falling back to a selector
     def test_unpinned_lookup_is_refused(self):
         pins = hot_launch_pins.snapshot(selection())
         with self.assertRaisesRegex(Refused, 'not pinned'):
@@ -69,7 +64,6 @@ class LaunchPins(unittest.TestCase):
         with self.assertRaisesRegex(Refused, 'not pinned'):
             pins.path('driver', 'build-ticket')
 
-    # catches: a component that the contract's record cannot hold being pinned
     def test_invalid_components_are_refused(self):
         for change in (dict(kind='plugin'), dict(id='Bad_Id'), dict(version='current'), dict(version='01.2.3'),
                        dict(path='relative/build'), dict(path=''), dict(extra='x')):
