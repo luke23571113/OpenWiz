@@ -1,5 +1,4 @@
 #!/bin/sh
-# Check the guide's decision points from the repository root.
 set -eu
 
 guide=docs/personas.md
