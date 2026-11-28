@@ -77,5 +77,23 @@
     "by": "rule",
     "at": "$.history",
     "from": "full.json"
+  },
+  "folder-outside-home.json": {
+    "rule": "path_inside",
+    "by": "schema",
+    "at": "$.accounts.work.profile.folder",
+    "from": "full.json"
+  },
+  "entry-outside-store.json": {
+    "rule": "path_inside",
+    "by": "schema",
+    "at": "$.keys.github-app.entry",
+    "from": "full.json"
+  },
+  "entry-absolute.json": {
+    "rule": "path_inside",
+    "by": "schema",
+    "at": "$.keys.github-app.entry",
+    "from": "full.json"
   }
 }
