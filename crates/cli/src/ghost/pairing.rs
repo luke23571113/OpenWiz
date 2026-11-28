@@ -52,9 +52,6 @@ enum Backing {
     File(BoundDir),
 }
 
-/// The pairing directory as checked at open: every later lock, read and
-/// write goes through this handle, and each call first proves the path still
-/// names it and it is still private to the engine's effective user.
 #[derive(Debug)]
 struct BoundDir {
     dir: File,

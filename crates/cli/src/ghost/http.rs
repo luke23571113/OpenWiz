@@ -181,7 +181,6 @@ fn is_json_media_type(value: Option<&str>) -> bool {
 
 const DRAIN_LIMIT: u64 = 2 * MAX_BODY_BYTES as u64;
 
-/// Reads that stop at one wall-clock instant, however slowly bytes arrive.
 struct Deadline {
     stream: TcpStream,
     until: Instant,
