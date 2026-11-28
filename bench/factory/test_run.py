@@ -33,6 +33,11 @@ with log_path.open("a", encoding="utf-8") as fh:
 state_path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(state_path.read_text(encoding="utf-8"))
 
+response = state.get("list_responses", {}).get(" ".join(args[:2]))
+if response is not None:
+    print(response)
+    sys.exit(1 if not response else 0)
+
 def save():
     state_path.write_text(json.dumps(state), encoding="utf-8")
 
@@ -341,6 +346,48 @@ class FactoryBenchRunnerTests(unittest.TestCase):
                 self.assertEqual(
                     set(entry.keys()),
                     {"id", "result", "wall_minutes", "tokens", "attempts", "link"},
+                )
+
+
+    def test_score_keeps_repositories_when_github_data_is_unavailable(self):
+        cases = [
+            ("pr list exits 1", {"pr list": ""}, "read failed"),
+            ("issue list exits 1", {"issue list": ""}, "read failed"),
+            ("both lists exit 1", {"pr list": "", "issue list": ""}, "read failed"),
+            ("invalid pr JSON", {"pr list": "{"}, "read failed"),
+            ("invalid issue JSON shape", {"issue list": "{}"}, "read failed"),
+            ("invalid pr metadata", {"pr list": "[{}]"}, "read failed"),
+            ("invalid issue metadata", {"issue list": "[{}]"}, "read failed"),
+            ("clone exits 1", {}, "clone failed"),
+        ]
+        repo = "synthetic-owner/openwiz-bench-0.2.0-alpha-pass"
+        for case, responses, reason in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir)
+                bench, tasks_file, task_set, trees = build_fixture_workspace(tmp)
+                task_set["tasks"] = task_set["tasks"][:1]
+                tasks_file.write_text(json.dumps(task_set), encoding="utf-8")
+                state = {
+                    "list_responses": responses,
+                    "trees_by_repo": trees if responses else {},
+                    "prs_by_repo": {repo: [{
+                        "number": 2, "url": f"https://example.com/{repo}/pull/2",
+                        "createdAt": "2030-01-02T10:01:00Z", "mergedAt": "2030-01-02T10:03:00Z",
+                    }]},
+                    "issues_by_repo": {repo: [{"number": 1, "createdAt": "2030-01-02T10:00:00Z"}]},
+                }
+                proc, calls, _ = self.run_cli(
+                    tmp, ["score", "0.2.0", "--owner", "synthetic-owner", "--commit", "a" * 40,
+                          "--tasks", str(tasks_file), "--results-dir", str(bench)], state,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads((bench / "0.2.0.json").read_text(encoding="utf-8"))
+                cleanup = [call[1] for call in calls if call[:2] in (
+                    ["repo", "delete"], ["repo", "archive"],
+                )]
+                self.assertEqual(
+                    (result["tasks"][0]["result"], cleanup, proc.stdout.splitlines()[0]),
+                    (f"unproved: {reason}", [], f"cleanup: {repo} kept"),
                 )
 
 
