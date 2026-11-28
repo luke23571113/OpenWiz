@@ -18,7 +18,7 @@ Run as the owner of the OpenWiz state directory (by default
 `~/.local/state/openwiz`), and pass its absolute path with `--state-dir` in every
 example below.
 
-```sh
+```sh no-run: needs the installed CLI and an approved GitHub App connection
 # 1. Preview: records the proposed connect_app operation and prints its effects and id.
 python3 tools/github-app/setup.py --state-dir "$HOME/.local/state/openwiz" --repo OWNER/NAME
 # 2. Confirm exactly that proposal.
@@ -139,7 +139,7 @@ does not extend the token’s lifetime. No automatic retry is made.
 
 After Jake authorizes the live check, on the PC:
 
-```sh
+```sh no-run: needs a signed-in GitHub session and an installation ID
 # Supply the installation ID from GitHub. Do not enable shell tracing.
 (
     APP_TOKEN="$(python3 tools/github-app/mint-token.py \
@@ -175,7 +175,7 @@ public key in the request, so a kept copy of the output holds no usable token.
 Run these commands **as the owner, on the machine that holds the App's state**. Pass the
 same `--state-dir` as setup (by default `~/.local/state/openwiz`):
 
-```sh
+```sh no-run: needs a configured local token service
 # Start: agents may now mint. A fresh install is stopped.
 python3 -I tools/github-app/token-service.py start --state-dir "$HOME/.local/state/openwiz"
 # The factory's App (installations on more than its owner's account): start it with the setting.
@@ -365,7 +365,7 @@ token-service contract](../contracts/token-service.v1.md), never through the leg
 Cloudroom-secret route. The App's key stays on the owner's
 machine: the helper never asks for, reads or holds it.
 
-```sh
+```sh no-run: needs the token-service script and a configured local service
 # The request: who asks (a synthetic label), which repositories, and --read for read levels.
 REQ="--requester builder-123 --repository OWNER/NAME"
 # Once, at the agent's start: get the first token.
@@ -471,7 +471,7 @@ python3 -I tools/github-app/agent-token.py run $REQ -- git push origin HEAD
 **An agent's token.** Revoke a token the helper holds with the same request, never with gh
 and never by deleting its folder:
 
-```sh
+```sh no-run: needs the agent-token script and an active local token
 python3 -I tools/github-app/agent-token.py revoke $REQ
 ```
 
@@ -548,7 +548,7 @@ Perform these steps on your own GitHub login in **Settings → Environments**:
 Agents dispatch the workflow against `main`, passing untrusted inputs as JSON on
 stdin with `--json` (`head` must match `room/**` and already exist):
 
-```sh
+```sh no-run: needs GitHub Actions write access to dispatch a live workflow
 gh workflow run pr-opener.yml --ref main --json <<'EOF'
 {"head":"room/example-branch","title":"#1234: example title","body":"Closes #1234\n","draft":"false"}
 EOF
@@ -563,7 +563,7 @@ token (`DELETE /installation/token`) before exit on both success and failure.
 
 ## Fixture proof
 
-```sh
+```sh no-run: needs the GitHub App tests in an OpenWiz checkout
 python3 tools/github-app/test.py
 ```
 
@@ -573,7 +573,7 @@ an HTTP endpoint on `127.0.0.1`, never GitHub or CloudRoom. (The setup page's br
 proofs went with the web view in #1264.) `--api-base` exists for
 this seam: only the fixed production API or explicit HTTP `127.0.0.1:PORT` is
 accepted, and redirects are refused. Never use real keys with the test endpoint.
-The `release` CI job runs these fixtures in its "The GitHub App" step
+The `release` CI job (part 2) runs these fixtures in its "The GitHub App" step
 (`.github/workflows/ci.yml`).
 
 Sources (GitHub documentation, read 2026-11-01):
