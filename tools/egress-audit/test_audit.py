@@ -71,6 +71,22 @@ class Audit(unittest.TestCase):
         self.assertEqual(len(problems), 2, problems)
         self.assertEqual({p.split(":")[0] for p in problems}, {"unlisted", "stale"})
 
+    def test_named_http_connection_reports_each_request(self):
+        path = self.root / "tools/connection.py"
+        path.write_text(
+            "from http.client import HTTPSConnection as Connect\n"
+            "client = Connect('synthetic.example.invalid')\n"
+            "client.request('GET', '/first')\n"
+            "client.request('GET', '/second')\n",
+            encoding="utf-8",
+        )
+        sites = [(s.line, s.call) for s in self.findings() if s.path == "tools/connection.py"]
+        self.assertEqual(sites, [
+            (2, "http.client.HTTPSConnection"),
+            (3, "http.client.HTTPSConnection.request"),
+            (4, "http.client.HTTPSConnection.request"),
+        ])
+
     def test_failed_read_does_not_change_inventory_and_retry_still_passes(self):
         rows = self.allowed()
         manifest = self.root / "inventory.json"
