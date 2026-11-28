@@ -246,6 +246,37 @@ class OpenClaw(unittest.TestCase):
                 self.assertIn('medium', out['error'])
         self.assertEqual((self.acpx(), os.path.exists(self.state)), ([], False))
 
+    def test_an_unacknowledged_effort_is_closed_and_a_retry_preserves_existing_work(self):
+        code, existing = self.driver('start', dict(REQUEST, effort='low'))
+        self.assertEqual(code, 0, existing)
+        self.assertTrue(self.until(lambda: len(self.logged()) == 1))
+        path = os.path.join(self.state, 'work', existing['run'], 'notes.txt')
+        with open(path, 'w') as f:
+            f.write('existing work')
+
+        request = dict(REQUEST, effort='medium')
+        code, out = self.driver('start', request, FAKE_ACPX_FAIL_AFTER_SET='1')
+        self.assertEqual((code, out.get('next')), (1, CANT), out)
+        failed = re.search(r'run-[0-9a-f]{12}', out['error']).group()
+        self.assertNotEqual(failed, existing['run'])
+        with open(self.env['FAKE_ACPX_STATE']) as f:
+            sessions = json.load(f)
+        [session] = [s for k, s in sessions.items() if k.endswith(' ' + failed)]
+        self.assertEqual((session['open'], session['config'], session['queue'], session['note']),
+                         (False, {'effort': 'medium'}, [], None))
+        self.assertEqual(self.driver('wake', {'run': failed})[0], 1)
+
+        code, retry = self.driver('start', request)
+        self.assertEqual(code, 0, retry)
+        self.assertNotIn(retry['run'], (failed, existing['run']))
+        self.assertEqual(self.driver('wake', existing), (0, dict(existing, woke=True)))
+        self.assertTrue(self.until(lambda: len(self.logged()) == 3))
+        self.assertCountEqual(self.configs(), [{'effort': 'low'}, {'effort': 'low'}, {'effort': 'medium'}])
+        with open(path) as f:
+            self.assertEqual(f.read(), 'existing work')
+        for run in (retry, existing):
+            self.assertEqual(self.driver('stop', run), (0, dict(run, stopped=True)))
+
     def test_an_effort_the_adapter_rejects_is_refused_and_starts_nothing(self):
         code, out = self.driver('start', dict(REQUEST, effort='ultra'))
         self.assertEqual((code, out.get('next')), (1, CANT), out)

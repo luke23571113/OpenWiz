@@ -202,6 +202,8 @@ def main():
                 say('Invalid value for config option %s: %s' % (rest[3], rest[4]), 1)
             session['config'][rest[3]] = rest[4]
         update(choose)
+        if os.environ.get('FAKE_ACPX_FAIL_AFTER_SET'):
+            say('acknowledgement lost after saving the setting', 1)
         say('set')
     if len(rest) != 4 or rest[0] != '-s' or rest[2] != '--no-wait':
         say('unexpected arguments', 2)
