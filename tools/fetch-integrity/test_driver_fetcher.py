@@ -118,6 +118,7 @@ class DriverIntegrity(base.FetchTests):
         self.assertEqual(result['updated'][0]['to'], package['version'])
         self.assertEqual(marker.read_text(), 'ran\n')
         self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.server.seen.count(('github.com', manifest_route)), 2)
         self.assertEqual(settings.read_text(), 'synthetic settings\n')
 
 
