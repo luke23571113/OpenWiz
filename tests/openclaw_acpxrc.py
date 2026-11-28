@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import runpy
 import shutil
 import signal
 import subprocess
@@ -199,6 +200,66 @@ class AcpxProjectConfig(unittest.TestCase):
         self.assertNotIn(14, by_id)
         self.assertEqual([r['id'] for r in recorded['replies']], [14])
         self.assertIn('error', recorded['replies'][0])
+
+
+class LaunchFolderGuard(unittest.TestCase):
+    """ACP paths that resolve into acpx's launch folder, outside the work folder, are refused."""
+
+    def setUp(self):
+        self.folder = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.driver = runpy.run_path(DRIVER, run_name='openclaw_driver')
+        self.real_state = os.path.join(self.folder, 'state')
+        self.layout(self.real_state)
+
+    def layout(self, state):
+        os.makedirs(os.path.join(state, 'acpx', 'run-0', 'work'))
+        os.makedirs(os.path.join(state, 'work'))
+        os.symlink(os.path.join('..', 'acpx', 'run-0', 'work'), os.path.join(state, 'work', 'run-0'))
+
+    def paths(self, state):
+        return os.path.join(state, 'work', 'run-0'), os.path.join(state, 'acpx', 'run-0')
+
+    def to_client(self, method, state, **params):
+        work, launch = self.paths(state)
+        line = json.dumps({'jsonrpc': '2.0', 'id': 7, 'method': method, 'params': dict(sessionId='s1', **params)})
+        out, reply = self.driver['rewrite_to_client']((line + '\n').encode(), work, launch)
+        return (json.loads(out) if out else None), (json.loads(reply) if reply else None)
+
+    def assertRefused(self, method, state, **params):
+        out, reply = self.to_client(method, state, **params)
+        self.assertIsNone(out, 'forwarded to acpx: %r' % (out,))
+        self.assertEqual(reply and reply['id'], 7, reply)
+        self.assertEqual(reply['error']['code'], -32602, reply)
+
+    def test_a_relative_symlink_in_the_work_folder_into_the_launch_folder_is_refused(self):
+        work, _ = self.paths(self.real_state)
+        os.symlink(os.path.join('..', '.acpxrc.json'), os.path.join(work, 'rc'))
+        os.symlink('..', os.path.join(work, 'up'))
+        for method in ('fs/write_text_file', 'fs/read_text_file'):
+            self.assertRefused(method, self.real_state, path=os.path.join(work, 'rc'), content='{}')
+            self.assertRefused(method, self.real_state, path=os.path.join(work, 'up', '.acpxrc.json'), content='{}')
+
+    def test_a_relative_path_is_refused_not_forwarded(self):
+        for method in ('fs/write_text_file', 'fs/read_text_file'):
+            for path in ('.acpxrc.json', os.path.join('work', '..', '.acpxrc.json'), 'note.txt'):
+                self.assertRefused(method, self.real_state, path=path, content='{}')
+
+    def test_a_symlinked_state_folder_is_matched_by_its_real_path(self):
+        state = os.path.join(self.folder, 'linked-state')
+        os.symlink(self.real_state, state)
+        work, launch = self.paths(state)
+        real_launch = os.path.realpath(launch)
+        self.assertRefused('fs/write_text_file', state, path=os.path.join(real_launch, '.acpxrc.json'), content='{}')
+        out, reply = self.to_client('fs/write_text_file', state, path=os.path.join(work, 'note.txt'), content='hi')
+        self.assertIsNone(reply)
+        self.assertEqual(out['params']['path'], os.path.join(real_launch, 'work', 'note.txt'))
+        out, _ = self.to_client('terminal/create', state, command='pwd', cwd=real_launch)
+        self.assertEqual(out['params']['cwd'], work)
+        for method in ('session/new', 'session/load', 'session/resume'):
+            line = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': {'cwd': real_launch}})
+            sent = json.loads(self.driver['rewrite_to_agent']((line + '\n').encode(), work, launch))
+            self.assertEqual(sent['params']['cwd'], work, method)
 
 
 if __name__ == '__main__':
