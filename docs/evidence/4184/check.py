@@ -1,4 +1,3 @@
-"""Check the synthetic traces against the canonical install-step rules."""
 import copy
 import json
 from pathlib import Path
