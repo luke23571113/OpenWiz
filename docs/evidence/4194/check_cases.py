@@ -1,12 +1,24 @@
-"""Run eval.py's offline `check` on the working tree's cases, with the shipped
-skill list and skill files from the pinned WizSkills checkout (eval.py check
-stops at HEAD because the skills moved to WizSkills; see README)."""
+"""Evidence runner for #4194: eval.py's offline `check` (case form, privacy
+scan, every control scored by the real scorer, coverage, provenance) on the
+working tree's cases, with the shipped skill list and skill files read from a
+WizSkills checkout. eval.py check itself stops at HEAD because the skills moved
+to WizSkills (tools/skills-eval/README.md).
+
+Usage: OPENWIZ_PRIVACY_LITERALS=<file> python3 -I check_cases.py REPO WIZSKILLS CASE_ID SKILL CATEGORY
+
+Prints every problem. Exits 0 only when CASE_ID was loaded, no problem names
+it, its provenance row matches, and SKILL has a CATEGORY case."""
 import sys
 from pathlib import Path
-repo = Path(sys.argv[1]); wiz = Path(sys.argv[2])
+
+repo, wiz = Path(sys.argv[1]), Path(sys.argv[2])
+cid, skill, category = sys.argv[3], sys.argv[4], sys.argv[5]
 sys.path.insert(0, str(repo / 'tools/skills-eval'))
 import eval as E
+
 read0, lst0 = E.snapshot('HEAD')
+
+
 def read(p):
     if p == '.claude-plugin/plugin.json' or p.startswith('skills/'):
         f = wiz / p
@@ -15,13 +27,25 @@ def read(p):
         except (OSError, UnicodeDecodeError):
             return None
     return read0(p)
+
+
 def lst(prefix):
     if prefix.startswith('skills/'):
-        base = wiz
-        return [str(f.relative_to(base)) for f in (base / prefix).rglob('*') if f.is_file()] if (base / prefix).exists() else []
+        base = wiz / prefix
+        return [str(f.relative_to(wiz)) for f in base.rglob('*') if f.is_file()] if base.exists() else []
     return lst0(prefix)
-errs, cases, _ = E.check(read, lst)
+
+
+errs, cases, cov = E.check(read, lst)
 for e in errs:
     print('FAIL', e)
 print(f"{'PASS' if not errs else 'FAIL'}: {len(cases)} cases, {len(errs)} problems")
-sys.exit(1 if errs else 0)
+mine = [e for e in errs if e.startswith((cid + ':', cid + '.', 'provenance cases', 'case privacy'))
+        or e.startswith(f'{skill}: no {category} case')]
+loaded = [c for c in cases if c.get('id') == cid]
+covered = cid in cov.get(skill, {}).get(category, [])
+for e in mine:
+    print('CASE', e)
+ok = len(loaded) == 1 and not mine and covered
+print(f"{cid}: {'ok' if ok else 'FAIL'} (loaded {len(loaded)}, own problems {len(mine)}, {skill} {category} covered {covered})")
+sys.exit(0 if ok else 1)
