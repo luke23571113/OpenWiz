@@ -35,5 +35,5 @@
     "provider managed:kimi-code has no credential configured"
   ],
   "login_command": "kimi login",
-  "limit": "^error: failed to run prompt: provider\\.overloaded:"
+  "limit": "^error: failed to run prompt: provider\\.(?:overloaded|rate_limit):"
 }
