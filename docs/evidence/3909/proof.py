@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Proof for #3909. Run from the repository root: python3 -I docs/evidence/3909/proof.py"""
 import json
 from pathlib import Path
 import shutil
@@ -12,8 +11,7 @@ PACKS = ROOT / "personas"
 CHECKER = ROOT / "tools" / "personas" / "check_personas.py"
 MINE = ("plain-engineer", "product-manager", "staff-engineer")
 FILES = ("persona.json", "theme.json")
-# The reviewed presets in the speech README that personas/README.md pins.
-REVIEWED_VOICES = {"formant-low", "formant-steady", "formant-bright"}
+REVIEWED_VOICES_IN_PINNED_SPEECH_README = {"formant-low", "formant-steady", "formant-bright"}
 failures = []
 
 
@@ -53,7 +51,6 @@ with tempfile.TemporaryDirectory() as temp:
             shutil.copytree(PACKS / slug, copy / slug)
     claim(check(copy) == (0, "persona packs: 3 valid", ""), "the three pro-style packs must pass the pack check on their own")
 
-    # A failed read is refused, changes nothing, and a retry on the restored pack passes.
     if all((copy / slug / name).is_file() for slug in MINE for name in FILES):
         before = {(slug, name): (PACKS / slug / name).read_bytes() for slug in MINE for name in FILES}
         theme, saved = copy / "product-manager" / "theme.json", Path(temp) / "saved-theme.json"
@@ -66,14 +63,12 @@ with tempfile.TemporaryDirectory() as temp:
         claim(after == before, "the refusal and the retry must leave every pack file byte-identical")
 
 rows = (PACKS / "README.md").read_text(encoding="utf-8").splitlines()
-names = [doc["name"] for doc in (read(path) for path in sorted(PACKS.glob("*/persona.json"))) if doc]
-for slug in MINE:
-    persona, theme = read(PACKS / slug / "persona.json"), read(PACKS / slug / "theme.json")
-    if persona is None or theme is None:
-        claim(False, f"{slug}: persona.json and theme.json must both be readable")
-        continue
+names = [doc.get("name") for doc in (read(path) for path in sorted(PACKS.glob("*/persona.json"))) if isinstance(doc, dict)]
+
+
+def inspect(slug, persona, theme):
     claim(persona["family"] == "pro", f"{slug}: the family must be pro")
-    claim(persona["speech"]["voice_id"] in REVIEWED_VOICES, f"{slug}: the voice must be a reviewed local preset")
+    claim(persona["speech"]["voice_id"] in REVIEWED_VOICES_IN_PINNED_SPEECH_README, f"{slug}: the voice must be a reviewed local preset")
     claim(names.count(persona["name"]) == 1, f"{slug}: the display name must be unique among the shipped packs")
     row = f"| [{slug}]({slug}/) | {persona['name']} | Pro | {persona['vibe']} |"
     claim(rows.count(row) == 1, f"{slug}: the inventory needs exactly one row with its name and vibe")
@@ -86,6 +81,13 @@ for slug in MINE:
             claim(contrast(tokens["text"], tokens[back]) >= 7, f"{slug}: {mode} text on {back} needs contrast 7")
             for front in ("muted", "accent"):
                 claim(contrast(tokens[front], tokens[back]) >= 4.5, f"{slug}: {mode} {front} on {back} needs contrast 4.5")
+
+
+for slug in MINE:
+    try:
+        inspect(slug, read(PACKS / slug / "persona.json"), read(PACKS / slug / "theme.json"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        claim(False, f"{slug}: persona.json and theme.json must both be readable in the contract's shape")
 
 for message in failures:
     print(f"FAIL: {message}")
