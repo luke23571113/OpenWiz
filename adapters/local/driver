@@ -68,11 +68,11 @@ OVERLOAD = re.compile(r'(?i)(?:' + '|'.join((
     r'\b(?:server|service|api|provider|model|anthropic|openai)\b[^.\n]{0,40}\boverloaded\b',
     r'^[ \t]*(?:[\w .()\[\]-]{0,40}:[ \t]*){0,2}(?:529\s+)?overloaded\b',
 )) + r')', re.M)
-RESET_CUE = re.compile(r'\b(?:resets?|try\s+again|retry|available|wait)(?:\s+at)?\s+', re.I)
+RESET_CUE = re.compile(r'\b(?:resets?|try\s+again|retry|available|wait)(?:\s+(?:at|until|on))?\s+', re.I)
 RESET_ISO = re.compile(r'\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})\b')
 RESET_UTC = re.compile(r'\b(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:UTC|GMT)\b', re.I)
 RESET_CLOCK = re.compile(
-    r'(?:(?P<month>[a-z]{3})\s+(?P<day>\d{1,2}),?\s+)?'
+    r'(?:(?P<month>[a-z]{3})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?'
     r'(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?(?![\w:-])'
     r'(?:\s*(?:\((?P<parenthesized>[^)]*)\)|(?P<zone>UTC\b|GMT\b|[\w+-]+/[\w/+-]+|(?-i:[A-Z]{2,5})\b)))?',
     re.I)
@@ -933,29 +933,10 @@ def parse_reset_clock(text, now):
 
 
 def parse_reset_time(text, now, cue=None):
-    if cue:
-        text = text[cue.end():]
-    match = (RESET_ISO.match if cue else RESET_ISO.search)(text)
-    if match:
-        raw = match[0].replace('Z', '+00:00')
-        if re.search(r'[+-]\d{4}$', raw):
-            raw = raw[:-2] + ':' + raw[-2:]
-        try:
-            return datetime.fromisoformat(raw).timestamp()
-        except ValueError:
-            return None
-    match = (RESET_UTC.match if cue else RESET_UTC.search)(text)
-    if match:
-        try:
-            return datetime.fromisoformat('%sT%02d:%s:%s+00:00' %
-                                          (match[1], int(match[2]), match[3], match[4] or '00')).timestamp()
-        except ValueError:
-            return None
-    epoch = re.match(r'(\d{10})\b', text) if cue else re.search(r'\|(\d{10})\b', text)
-    if epoch and int(epoch[1]) >= 1700000000:
-        return float(epoch[1])
     if not cue:
-        return None
+        epoch = re.search(r'\|(\d{10})\b', text)
+        return float(epoch[1]) if epoch and int(epoch[1]) >= 1700000000 else None
+    text = text[cue.end():]
     match = re.match(
         r'(?:in|after)\s+((?:\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])(?:\s*(?:,|and)?\s*)?)+)',
         text, re.I)
@@ -964,6 +945,26 @@ def parse_reset_time(text, now, cue=None):
         seconds = sum(int(amount) * units[unit[0].lower()]
                       for amount, unit in re.findall(r'(\d+)\s*([hms])', match[1], re.I))
         return now + seconds if seconds else None
+    text = re.sub(r'^after\s+', '', text, flags=re.I)
+    match = RESET_ISO.match(text)
+    if match:
+        raw = match[0].replace('Z', '+00:00')
+        if re.search(r'[+-]\d{4}$', raw):
+            raw = raw[:-2] + ':' + raw[-2:]
+        try:
+            return datetime.fromisoformat(raw).timestamp()
+        except ValueError:
+            return None
+    match = RESET_UTC.match(text)
+    if match:
+        try:
+            return datetime.fromisoformat('%sT%02d:%s:%s+00:00' %
+                                          (match[1], int(match[2]), match[3], match[4] or '00')).timestamp()
+        except ValueError:
+            return None
+    epoch = re.match(r'(\d{10})\b', text)
+    if epoch and int(epoch[1]) >= 1700000000:
+        return float(epoch[1])
     return parse_reset_clock(text, now)
 
 
@@ -985,7 +986,13 @@ def detect_limit(lines, row=None, now=None):
             kind = 'limit'
         else:
             continue
-        reset_at = parse_reset_time(text, now, RESET_CUE.search(text))
+        reset_at = None
+        for cue in RESET_CUE.finditer(text):
+            reset_at = parse_reset_time(text, now, cue)
+            if reset_at is not None:
+                break
+        if reset_at is None:
+            reset_at = parse_reset_time(text, now, None)
         if reset_at is None and index + 1 < len(lines):
             following = lines[index + 1].lstrip()
             cue = RESET_CUE.match(following)
