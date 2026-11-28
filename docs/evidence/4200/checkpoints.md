@@ -22,3 +22,16 @@ Install-runner fixtures prove behavior and cannot establish what a target shows.
 
 On the base tree, both target files were absent. Case 1 could not show the
 owner action at either width, and neither outcome was observable.
+
+## Green
+
+Both saved PNGs passed the same walkthrough after scaling to their target
+widths. The Settings and WizMarket actions converge on one owner request.
+The unverified action, empty protected input and live-check approval are
+distinct and ordered. The 5-of-5 result shows cleanup, on and the turn-off
+instruction. The 4-of-5 result names the failed wake check, shows cleanup and
+leaves the driver off. Both final states are visible at their own widths.
+
+Opened and inspected the final 390 × 975 and 1440 × 901 PNGs. Both decoded
+as PNG and carried no metadata fields. The screenshots of a future
+implementation and its interactive checks belong to that implementation.
