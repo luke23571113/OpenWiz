@@ -121,7 +121,7 @@ fn handle_connection(stream: TcpStream, engine: &Arc<Mutex<GhostEngine>>) -> io:
         let Some(token) = bearer else {
             let (status, body) = RefusalEnvelope::new(
                 RefusalCode::MissingToken,
-                "Missing or non-Bearer Authorization header.",
+                "Missing Authorization header, or not a Bearer token.",
             )
             .into_response();
             return write_json_response(&mut writer, status, &body, allowed_origin);
