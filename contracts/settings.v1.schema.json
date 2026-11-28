@@ -25,7 +25,7 @@
   "$defs": {
     "no_key": {
       "description": "Refuses anything shaped like a key or token value, wherever a free string may stand.",
-      "not": {"pattern": "sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\\.|-----BEGIN|[A-Za-z0-9+=_-]{40,}"}
+      "not": {"pattern": "sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\\.|-----BEGIN|[A-Za-z0-9+=]{40,}"}
     },
     "id": {
       "description": "models v1's provider or effort id.",
@@ -130,7 +130,7 @@
             "additionalProperties": false,
             "properties": {
               "variable": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$", "allOf": [{"$ref": "#/$defs/no_key"}]},
-              "folder": {"type": "string", "maxLength": 200, "pattern": "^~(/[A-Za-z0-9._-]+)+$", "allOf": [{"$ref": "#/$defs/no_key"}]}
+              "folder": {"type": "string", "maxLength": 200, "pattern": "^~(/[A-Za-z0-9._-]+)+$", "allOf": [{"$ref": "#/$defs/no_key"}, {"not": {"pattern": "/\\.\\.?(/|$)"}}]}
             }
           }
         }
@@ -192,7 +192,7 @@
         "additionalProperties": false,
         "properties": {
           "store": {"enum": ["token-service-key", "boat-env", "macos-keychain", "linux-secret-service", "env-file", "cloudroom-secret"]},
-          "entry": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$", "allOf": [{"$ref": "#/$defs/no_key"}]},
+          "entry": {"type": "string", "pattern": "^[A-Za-z0-9._:/-]{1,128}$", "allOf": [{"$ref": "#/$defs/no_key"}, {"not": {"pattern": "^/|(^|/)\\.\\.?(/|$)"}}]},
           "opt_in": {"type": "boolean"},
           "on": {"type": "boolean"},
           "set_at": {"oneOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]}
