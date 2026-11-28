@@ -72,6 +72,8 @@ def command(words):
         return tool
     if tool in GIT_WRAPPERS:
         operation = next((word for word in words[1:] if word in NETWORK_GIT | LOCAL_GIT), None)
+        if operation == "ls-remote" and words[words.index(operation) + 1:][:1] == ["--get-url"]:
+            return None
         return f"git {operation}" if operation in NETWORK_GIT else None
     if tool in {"gh", "gh_api", "gh_json", "github_com_read"}:
         if tool.endswith(("_api", "_json", "_read")):
@@ -139,6 +141,42 @@ def python_sites(text):
             if qualified(node.value.func) == "urllib.request.build_opener":
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 openers.update(qualified(target) for target in targets)
+
+    wrappers = {(scope(node), node.name): [] for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        owner = scope(node)
+        if not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)) or owner.args.vararg is None:
+            continue
+        runner = resolve(qualified(node.func))
+        vector = node.args[0]
+        if not (runner.startswith("subprocess.") or runner == "command"):
+            continue
+        if not isinstance(vector, (ast.List, ast.Tuple)) or not vector.elts:
+            continue
+        program = literals(vector.elts[0])
+        if not program or program[0].rsplit("/", 1)[-1] not in {"git", "gh"}:
+            continue
+        for index, element in enumerate(vector.elts[1:], 1):
+            if isinstance(element, ast.Starred) and qualified(element.value) == owner.args.vararg.arg:
+                prefix = program + [part.value for part in vector.elts[1:index]
+                                    if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+                if command(prefix) is None:
+                    consumed = len(owner.args.posonlyargs) + len(owner.args.args)
+                    suffix = [word for part in vector.elts[index + 1:] for word in literals(part)]
+                    wrappers[scope(owner), owner.name].append((consumed, prefix, suffix))
+
+    def templates(node, name):
+        owner = scope(node)
+        while True:
+            if (owner, name) in wrappers:
+                return wrappers[owner, name]
+            if owner is tree:
+                return ()
+            owner = scope(owner)
+
     connections = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
@@ -166,6 +204,13 @@ def python_sites(text):
         if not isinstance(node, ast.Call):
             continue
         name = qualified(node.func)
+        if isinstance(node.func, ast.Name) and (forwarding := templates(node, name)):
+            source = ast.get_source_segment(text, node)
+            for consumed, prefix, suffix in forwarding:
+                words = [word for arg in node.args[consumed:] for word in argv(arg)]
+                if call := command([*prefix, *words, *suffix]):
+                    yield node.lineno, call, source or call
+            continue
         resolved = resolve(name)
         receiver = qualified(node.func.value) if isinstance(node.func, ast.Attribute) else ""
         services = connections.get((scope(node), receiver), set())

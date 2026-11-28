@@ -18,10 +18,11 @@ Review the source and its authorization before adding or replacing a row.
 The scan covers Rust, Python and shell source in the shipped source roots,
 including executable scripts without extensions. It skips test-only files
 and fixture directories. Detection is static. It recognizes network APIs,
-literal commands, the supported command wrappers, and the existing GitHub
-and CloudRoom transport boundaries. Computed program names or other opaque
-wrappers require explicit recognition when introduced. The offline ledger
-does not measure runtime traffic.
+literal commands, and the existing GitHub and CloudRoom transport boundaries.
+For Python functions that forward positional arguments to a literal `git`
+or `gh` command, inventory entries name the call to the wrapper. Computed
+program names and other opaque wrappers require explicit recognition when
+introduced. The offline ledger does not measure runtime traffic.
 
 Run the synthetic ledger and failed-read retry checks with
 `python3 -I tools/egress-audit/test_audit.py`.

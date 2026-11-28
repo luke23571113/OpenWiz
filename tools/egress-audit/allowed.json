@@ -85,6 +85,8 @@
   {"path": "tools/memo/memo.py", "call": "urllib.request.OpenerDirector.open", "site": "c1e5f3e7d54715af-1", "reason": "owner-started: answer the owner's explicit memory query or fetch the pinned corpus builder"},
   {"path": "tools/memo/memo.py", "call": "git fetch", "site": "d4f0870012b216cd-1", "reason": "owner-started: answer the owner's explicit memory query or fetch the pinned corpus builder"},
   {"path": "tools/owned-paths/check.py", "call": "gh api", "site": "881de567bae4ca90-1", "reason": "owner-started: read ticket and pull request scope for the repository's CI ownership check"},
+  {"path": "tools/privacy-check/hook.py", "call": "git ls-remote", "site": "d22fcf09d546aacf-1", "reason": "owner-started: the first push looks up the public destination main ref for its privacy comparison"},
+  {"path": "tools/privacy-check/hook.py", "call": "git fetch", "site": "084e739d7b40c499-1", "reason": "owner-started: the first push fetches the public destination main commit when it is missing locally for its privacy comparison"},
   {"path": "tools/release/candidate.py", "call": "gh api", "site": "a2ff6994c7777308-1", "reason": "owner-started: prepare, check or publish the exact candidate chosen by the owner"},
   {"path": "tools/release/candidate.py", "call": "gh api", "site": "2da32fd5831ca038-1", "reason": "owner-started: prepare, check or publish the exact candidate chosen by the owner"},
   {"path": "tools/release/candidate.py", "call": "git fetch", "site": "012d7e0ee10dfb64-1", "reason": "owner-started: prepare, check or publish the exact candidate chosen by the owner"},
