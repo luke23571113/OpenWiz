@@ -1,5 +1,3 @@
-"""Verify the V1 record and, with --comment, its #3482 read-back."""
-
 import argparse
 import json
 import re
