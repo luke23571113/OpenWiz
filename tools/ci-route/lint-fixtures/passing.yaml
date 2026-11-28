@@ -1,5 +1,5 @@
 name: Compliant runners
-on: push
+on: [push, workflow_call]
 jobs:
   public-linux:
     runs-on: ${{ vars.OPENWIZ_RUNS_ON || 'ubuntu-24.04' }}

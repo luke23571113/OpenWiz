@@ -17,6 +17,7 @@ HOSTED = re.compile(
     r'(?:macos-(?:latest|[0-9]+)(?:-(?:intel|large|xlarge))?'
     r'|windows-(?:latest|[0-9]+)(?:-(?:arm|vs[0-9]+))?)'
 )
+LOCAL_WORKFLOW = re.compile(r'\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)')
 MATRIX_RUNNER = re.compile(r'\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}')
 
 
@@ -70,7 +71,7 @@ def single_line(value):
     return value if isinstance(value, str) and value.isprintable() else json.dumps(value)
 
 
-def problems(path):
+def problems(path, workflow_names):
     try:
         workflow = parse_workflow(path.read_text(encoding='utf-8'))
         jobs = workflow.get('jobs')
@@ -83,7 +84,11 @@ def problems(path):
     for name, job in jobs.items():
         value = job.get('runs-on') if isinstance(job, dict) else None
         if isinstance(job, dict):
-            if 'runs-on' not in job and isinstance(job.get('uses'), str):
+            if 'runs-on' not in job and 'uses' in job:
+                target = job['uses']
+                match = LOCAL_WORKFLOW.fullmatch(target) if isinstance(target, str) else None
+                if not match or match[1] not in workflow_names:
+                    yield f'{single_line(path.name)}: {single_line(name)}: uses: {single_line(target)}'
                 continue
             if compliant(value, job):
                 continue
@@ -103,9 +108,10 @@ def main(argv=None):
         print(f'{args.workflows}: {exc.strerror}')
         return 1
 
+    workflow_names = {path.name for path in files}
     failed = False
     for path in files:
-        for problem in problems(path):
+        for problem in problems(path, workflow_names):
             print(problem)
             failed = True
     return int(failed)
