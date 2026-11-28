@@ -7,8 +7,32 @@ import { dirname, join, resolve } from "node:path";
 const revision = "0612c3ad53f953be8e61d38ff606544770991a18";
 const [checkout, ...extraArgs] = process.argv.slice(2);
 assert.ok(checkout && extraArgs.length === 0, "Pass the local marketplace checkout.");
-const cases = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
-assert.equal(cases.length, 5, "The proof requires five source cases.");
+const fixture = new URL("../../../tests/fixtures/plugin-distribution-pins/cases.json", import.meta.url);
+const {
+  syntheticVersion: version,
+  syntheticTagPrefix: tagPrefix,
+  syntheticAbbreviationLength: abbreviationLength,
+  syntheticCommitLength: commitLength,
+  syntheticTreeDigestLength: digestLength,
+} = JSON.parse(readFileSync(fixture, "utf8"));
+assert.match(version, /^\d+\.\d+\.\d+$/);
+assert.equal(tagPrefix, "synthetic/");
+assert.equal(abbreviationLength, 7);
+assert.equal(commitLength, 40);
+assert.equal(digestLength, 64);
+const sampleHex = "0123456789abcdef".repeat(4);
+const commit = sampleHex.slice(0, commitLength);
+const cases = [
+  { name: "version range", pin: { range: `^${version}`, tagPrefix }, accepted: true },
+  { name: "tag ref", pin: { ref: `refs/tags/${tagPrefix}v${version}` }, accepted: true },
+  { name: "abbreviated commit ref", pin: { ref: commit.slice(0, abbreviationLength) }, accepted: true },
+  { name: "full commit ref", pin: { ref: commit }, accepted: true },
+  {
+    name: "full commit ref with tree digest",
+    pin: { ref: commit, treeSha256: sampleHex.slice(0, digestLength) },
+    accepted: false,
+  },
+];
 const entryFile = "entries/synthetic-plugin.json";
 const env = {
   PATH: process.env.PATH,

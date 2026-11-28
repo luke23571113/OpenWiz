@@ -62,10 +62,11 @@ Set `marketplace_checkout` to a local checkout of the registry at the revision
 above with its lockfile dependencies prepared. Run from the OpenWiz root.
 
 ```sh
-node tests/fixtures/plugin-distribution-pins/check.mjs "$marketplace_checkout"
+node docs/evidence/4158/test_plugin_pins.mjs "$marketplace_checkout"
 ```
 
-The proof runs the pinned build in a temporary catalog with local Git history.
+The proof constructs the five entries from synthetic inputs and runs the
+pinned build in a temporary catalog with local Git history.
 It omits the liveness stage and performs no plugin fetch, install or publication.
-[Fixtures](../../tests/fixtures/plugin-distribution-pins/cases.json),
-[Failing first run](../evidence/4158/red.txt)
+[Fixture inputs](../../tests/fixtures/plugin-distribution-pins/cases.json),
+[Failing first run at `70227f2b`](../evidence/4158/red.txt)

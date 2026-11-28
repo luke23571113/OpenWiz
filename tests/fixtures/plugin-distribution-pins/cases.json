@@ -1,30 +1,7 @@
-[
-  {
-    "name": "version range",
-    "pin": { "range": "^0.7.0", "tagPrefix": "synthetic/" },
-    "accepted": true
-  },
-  {
-    "name": "tag ref",
-    "pin": { "ref": "refs/tags/synthetic/v0.7.0" },
-    "accepted": true
-  },
-  {
-    "name": "abbreviated commit ref",
-    "pin": { "ref": "0123456" },
-    "accepted": true
-  },
-  {
-    "name": "full commit ref",
-    "pin": { "ref": "0123456789abcdef0123456789abcdef01234567" },
-    "accepted": true
-  },
-  {
-    "name": "full commit ref with tree digest",
-    "pin": {
-      "ref": "0123456789abcdef0123456789abcdef01234567",
-      "treeSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    },
-    "accepted": false
-  }
-]
+{
+  "syntheticVersion": "0.7.0",
+  "syntheticTagPrefix": "synthetic/",
+  "syntheticAbbreviationLength": 7,
+  "syntheticCommitLength": 40,
+  "syntheticTreeDigestLength": 64
+}
