@@ -13,7 +13,32 @@ fn fixture(path: &str) -> Vec<u8> {
 
 fn report(output: Output, exit: i32) -> Value {
     assert_eq!(output.status.code(), Some(exit));
-    serde_json::from_slice(&output.stdout).expect("exactly one settings answer")
+    let answer = serde_json::from_slice(&output.stdout).expect("exactly one settings answer");
+    assert_schema(&answer);
+    answer
+}
+
+fn assert_schema(answer: &Value) {
+    let path = Path::new(ROOT).join("contracts");
+    let file = if answer["schema"] == "openwiz.cli-error.v1" {
+        "cli.v1.schema.json"
+    } else {
+        "settings-cli.v1.schema.json"
+    };
+    let mut schema: Value = serde_json::from_slice(&fs::read(path.join(file)).unwrap()).unwrap();
+    if let Some(rows) = answer.pointer("/settings/keys").and_then(Value::as_object) {
+        let keys = &mut schema["$defs"]["key_map"];
+        let rule = keys
+            .as_object_mut()
+            .unwrap()
+            .remove("additionalProperties")
+            .unwrap();
+        keys["properties"] =
+            Value::Object(rows.keys().map(|key| (key.clone(), rule.clone())).collect());
+        keys["additionalProperties"] = json!(false);
+    }
+    let errors = super::schema::validate(&schema, answer);
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 fn settings_home() -> Sandbox {
@@ -64,6 +89,7 @@ fn settings_show_reads_every_contract_fixture_without_writing() {
                 let text = String::from_utf8(output.stderr).unwrap();
                 assert_eq!(text.lines().count(), 1, "{name}");
                 let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_schema(&answer);
                 assert_eq!(answer["schema"], "openwiz.cli-error.v1");
                 assert_eq!(answer["error"]["kind"], "read_failed");
             }
@@ -79,14 +105,7 @@ fn settings_show_path_missing_and_failed_log_read_retry() {
     let home = settings_home();
     let file = home.0.join(".openwiz/settings.json");
     let log = home.0.join(".openwiz").join("home").join("key-use.log");
-    let run = || {
-        home.run(&[
-            "settings",
-            "show",
-            "keys.SYN_OPTIONAL_A.last_used_at",
-            "--json",
-        ])
-    };
+    let run = || home.run(&["settings", "show", "keys.github-app.last_used_at", "--json"]);
     assert_eq!(
         report(run(), 3),
         json!({
@@ -104,10 +123,26 @@ fn settings_show_path_missing_and_failed_log_read_retry() {
         report(run(), 0),
         json!({
             "schema": "openwiz.settings-cli.v1", "kind": "show_path",
-            "path": "keys.SYN_OPTIONAL_A.last_used_at", "value": "never"
+            "path": "keys.github-app.last_used_at", "value": "never"
         })
     );
     assert_eq!(fs::read(&file).unwrap(), bytes);
+    let dotted = std::str::from_utf8(&bytes)
+        .unwrap()
+        .replace("syn-owner/syn-app", "syn-owner/syn.app");
+    fs::write(&file, dotted).unwrap();
+    let escape = home.run(&["settings", "show", r"hosts.projects.syn-owner/syn\.app"]);
+    assert_eq!(escape.status.code(), Some(0));
+    assert_eq!(escape.stdout, b"[\"local\",\"boat\"]\n");
+    fs::write(
+        &file,
+        [b"{\"schema\":null,".as_slice(), &bytes[1..]].concat(),
+    )
+    .unwrap();
+    let bad = report(run(), 1);
+    assert_eq!(bad["error"]["kind"], "read_failed");
+    fs::write(&file, &bytes).unwrap();
+    assert_eq!(report(run(), 0)["value"], "never");
     let answer = report(home.run(&["settings", "show", "missing", "--json"]), 2);
     assert_eq!(answer["error"]["kind"], "usage");
     assert!(!home.0.join("calls").exists());
