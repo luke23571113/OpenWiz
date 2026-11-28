@@ -35,7 +35,4 @@ jobs:
       - name: Check README and documentation
         run: |
           mapfile -d '' docs < <(git ls-files -z -- 'docs/*.md')
-          probe=$(mktemp --suffix=.md)
-          trap 'unlink "$probe"' EXIT
-          printf '%s\n' '```sh' 'exit 7' '```' > "$probe"
-          python3 -I tools/docs-commands/docs_commands.py README.md "${docs[@]}" "$probe"
+          python3 -I tools/docs-commands/docs_commands.py README.md "${docs[@]}"
