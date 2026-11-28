@@ -1104,3 +1104,105 @@ fn pair_cli_refuses_repository_and_open_state_paths() {
         b"{\"pending_codes\":[],\"tokens\":[]}"
     );
 }
+
+#[test]
+fn pairing_store_refuses_once_its_directory_is_opened_or_replaced() {
+    let home = Scratch::new("pair-bound");
+    let state = home.private_dir("state");
+    let mut store = PairingStore::open(&state).expect("open store");
+    let code = store.issue_code().unwrap();
+    let token = store.exchange_code(&code, Surface::Cli).unwrap().unwrap();
+    let (ghost, moved) = (state.join("ghost"), state.join("ghost-moved"));
+    let saved = fs::read(ghost.join("pairing.json")).unwrap();
+
+    fs::set_permissions(&ghost, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(store.issue_code().is_err(), "wrote into an open directory");
+    assert!(!store.verify_token(&token), "verified in an open directory");
+    fs::set_permissions(&ghost, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(store.verify_token(&token), "a restored directory should verify");
+
+    fs::rename(&ghost, &moved).unwrap();
+    let swapped = home.private_dir("state/ghost");
+    assert!(store.issue_code().is_err(), "wrote after a directory swap");
+    assert!(!store.verify_token(&token), "verified after a directory swap");
+    assert_eq!(fs::read_dir(&swapped).unwrap().count(), 0, "wrote the swap");
+    fs::remove_dir(&swapped).unwrap();
+    std::os::unix::fs::symlink(&moved, &ghost).unwrap();
+    assert!(store.issue_code().is_err(), "wrote through a symlinked directory");
+    fs::remove_file(&ghost).unwrap();
+    fs::rename(&moved, &ghost).unwrap();
+
+    fs::write(ghost.join("pairing.json"), b"{torn").unwrap();
+    assert!(store.issue_code().is_err(), "issued over a torn store");
+    assert_eq!(fs::read(ghost.join("pairing.json")).unwrap(), b"{torn");
+    fs::write(ghost.join("pairing.json"), &saved).unwrap();
+    assert!(store.verify_token(&token), "the retry lost the saved credential");
+    assert!(store.issue_code().is_ok(), "the retry should issue");
+    assert!(store.verify_token(&token), "issuing dropped the credential");
+}
+
+fn held_by_a_trickle(port: u16, first: Vec<u8>, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect loopback");
+    thread::spawn(move || {
+        let _ = stream.write_all(&first);
+        for _ in 0..400 {
+            if stop.load(Ordering::Relaxed) || stream.write_all(b"a").is_err() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+    })
+}
+
+fn answered_while_held(srv: &TestServer, token: &str, first: String) -> bool {
+    let stop = Arc::new(AtomicBool::new(false));
+    let trickle = held_by_a_trickle(srv.port, first.into_bytes(), Arc::clone(&stop));
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port)).expect("connect");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+        .unwrap();
+    let req = format!(
+        "POST /ghost/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+        srv.port
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut resp = String::new();
+    let answered = stream.read_to_string(&mut resp).is_ok() && resp.starts_with("HTTP/1.1 200");
+    stop.store(true, Ordering::Relaxed);
+    trickle.join().unwrap();
+    answered
+}
+
+#[test]
+fn http_bounds_each_connection_by_a_deadline_and_caps_chunk_framing() {
+    let srv = TestServer::start(GhostEngine::with_context_pack(
+        ContextPack::empty("ctx-0001"),
+        PairingStore::in_memory(),
+    ));
+    let token = srv.issue_and_pair(None);
+    let host = format!("Host: 127.0.0.1:{}\r\n", srv.port);
+    assert!(
+        answered_while_held(&srv, &token, format!("POST /ghost/v1/health HTTP/1.1\r\n{host}X-Slow: ")),
+        "a trickled request head held the listener"
+    );
+    let refused = format!(
+        "POST /ghost/v1/health HTTP/1.1\r\n{host}Authorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 9999999\r\n\r\n"
+    );
+    assert!(
+        answered_while_held(&srv, &token, refused),
+        "draining a refused body held the listener"
+    );
+    let mut trailers = format!(
+        "POST /ghost/v1/health HTTP/1.1\r\n{host}Authorization: Bearer {token}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n0\r\n"
+    );
+    for i in 0..8000 {
+        trailers.push_str(&format!("X-T{i}: a\r\n"));
+    }
+    trailers.push_str("\r\n");
+    let (st, body) = raw_status_and_code(srv.port, trailers.as_bytes());
+    assert_eq!(
+        (st, body["refusal"]["code"].as_str()),
+        (400, Some("invalid_request")),
+        "{body}"
+    );
+}
