@@ -1472,6 +1472,66 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_read_fails_closed_and_a_retry_reads_the_whole_answer() {
+        let oid = "a".repeat(40);
+        let issues = br#"[{"blockedBy":{"nodes":[],"totalCount":0},"body":"b","id":"I_0","labels":[],"milestone":null,"number":1,"state":"OPEN","subIssues":{"nodes":[],"totalCount":0},"title":"T"}]"#.to_vec();
+        let prs = format!(
+            r#"[{{"baseRefName":"main","closingIssuesReferences":[],"headRefName":"room/x","headRefOid":"{oid}","isDraft":false,"mergeCommit":null,"mergedAt":null,"number":5,"state":"OPEN","title":"PR"}}]"#
+        )
+        .into_bytes();
+        let checks = br#"[{"bucket":"pass","name":"ci"}]"#.to_vec();
+        let whole_issues = parse_issues(&issues).expect("whole issue answer");
+        let whole_prs = parse_stock_prs(&prs).expect("whole PR answer");
+        let whole_checks = parse_checks(&checks, "gh pr checks 1").expect("whole checks answer");
+        assert_eq!(
+            (whole_issues.len(), whole_prs.len(), whole_checks.len()),
+            (1, 1, 1)
+        );
+        let malformed = |read: &str| {
+            failed(
+                GapKind::Malformed,
+                format!("{read} printed something that isn't one JSON value with each key once"),
+            )
+        };
+        for cut in 0..issues.len() {
+            assert_eq!(
+                parse_issues(&issues[..cut]),
+                Err(malformed("gh issue list")),
+                "cut {cut}"
+            );
+            assert_eq!(
+                parse_issues(&issues).as_ref(),
+                Ok(&whole_issues),
+                "retry after {cut}"
+            );
+        }
+        for cut in 0..prs.len() {
+            assert_eq!(
+                parse_stock_prs(&prs[..cut]),
+                Err(malformed("gh pr list")),
+                "cut {cut}"
+            );
+            assert_eq!(
+                parse_stock_prs(&prs).as_ref(),
+                Ok(&whole_prs),
+                "retry after {cut}"
+            );
+        }
+        for cut in 0..checks.len() {
+            assert_eq!(
+                parse_checks(&checks[..cut], "gh pr checks 1"),
+                Err(malformed("gh pr checks 1")),
+                "cut {cut}"
+            );
+            assert_eq!(
+                parse_checks(&checks, "gh pr checks 1").as_ref(),
+                Ok(&whole_checks),
+                "retry after {cut}"
+            );
+        }
+    }
+
+    #[test]
     fn fast_readers_match_oracle_across_deterministic_mutations() {
         let oid_a = "a".repeat(40);
         let oid_b = "b".repeat(40);
