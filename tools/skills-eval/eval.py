@@ -32,7 +32,8 @@ import score as S
 import tokens as T
 
 REPO = HERE.parent.parent
-CODE = ['contract.md', 'fakeworld.py', 'score.py', 'records.py', 'cases.py', 'driver.py', 'tokens.py', 'eval.py']
+CODE = ['contract.md', 'fakeworld.py', 'score.py', 'records.py', 'cases.py', 'driver.py', 'jev_judge.py',
+        'tokens.py', 'eval.py', '../typesafe/client.py', '../typesafe/decide.py', '../typesafe/config.json']
 LEDGER = HERE / 'ledger.json'
 LEDGER_SCHEMA = 'openwiz.skills-eval.ledger.v1'
 ROW_KEYS = {'shipped': ['status'], 'observed-used': ['status', 'used_by'],
@@ -495,12 +496,18 @@ def _key(a, settings=None):
     return key
 
 
-def cmd_run(a):
+def run_settings():
     settings = json.loads((HERE / 'settings.json').read_text())
+    settings['judge_jev'] = driver.jev_judge.mode()
+    return settings
+
+
+def cmd_run(a):
     pin, snap = pinned_snapshot(a)
     errs, all_cases, _ = check(*snap, pin, earlier_rows(a.rev))
     if errs:
         sys.exit(f'refusing to run: eval.py check has {len(errs)} problems')
+    settings = run_settings()
     _key(a, settings)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

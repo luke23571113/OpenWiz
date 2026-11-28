@@ -16,6 +16,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / 'typesafe'))
 import cases as C
 import tokens as TK
 spec = importlib.util.spec_from_file_location('eval_cli', HERE / 'eval.py')
@@ -26,6 +27,12 @@ P = importlib.util.module_from_spec(pspec)
 pspec.loader.exec_module(P)
 IDENTITY = ['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', '-c', 'commit.gpgsign=false']
 PIN_ENV = ('WIZSKILLS_CHECKOUT', 'WIZSKILLS_COMMIT')
+
+
+def load_tests(loader, standard_tests, pattern):
+    standard_tests.addTests(loader.loadTestsFromName('test_client'))
+    standard_tests.addTests(loader.loadTestsFromName('test_jev_judge'))
+    return standard_tests
 
 
 def setUpModule():
@@ -256,7 +263,7 @@ class Pinned(unittest.TestCase):
     def test_score_parallel_and_tokens_preserve_and_verify_wizskills_pin(self):
         out = Path(self.root, 'scored')
         out.mkdir()
-        settings = json.loads((HERE / 'settings.json').read_text())
+        settings = E.run_settings()
         cases = C.load_all()
         wpin = E.wizskills_revision(self.ws.pin)
         man = {'schema': 'openwiz.skills-eval.results.v1', 'settings': settings, 'settings_hash': E.sha(settings),
