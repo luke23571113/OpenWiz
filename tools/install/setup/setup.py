@@ -119,7 +119,7 @@ def github_com(path):
 
 
 UNAUTHENTICATED = re.compile(rb'gh: [^\n]* \(HTTP 401\)\n?')
-SIGNED_OUT_STATUS = re.compile(rb'not logged into (?:any GitHub hosts|github\.com)', re.IGNORECASE)
+SIGNED_OUT_STATUS = re.compile(rb'not logged into (?:any GitHub hosts|(?:any accounts on )?github\.com)', re.IGNORECASE)
 
 
 def gh_signed_out(program):
