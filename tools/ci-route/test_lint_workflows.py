@@ -53,6 +53,30 @@ class WorkflowLintTests(unittest.TestCase):
         result = self.lint()
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
 
+    def test_reports_reusable_calls_with_unverifiable_runners(self):
+        (self.directory / 'calls.yml').write_text(
+            """jobs:
+  local:
+    uses: ./.github/workflows/passing.yaml
+  missing:
+    uses: ./.github/workflows/missing.yml
+  external:
+    uses: example/project/.github/workflows/build.yml@v1
+  dynamic:
+    uses: ${{ inputs.workflow }}
+""",
+            encoding='utf-8',
+        )
+        self.use_fixture('passing.yaml')
+        result = self.lint()
+        self.assertEqual(result.returncode, 1, 'An unverifiable reusable workflow passed the lint')
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(result.stdout.splitlines(), [
+            'calls.yml: missing: uses: ./.github/workflows/missing.yml',
+            'calls.yml: external: uses: example/project/.github/workflows/build.yml@v1',
+            'calls.yml: dynamic: uses: ${{ inputs.workflow }}',
+        ])
+
     def test_reports_unreadable_workflow(self):
         (self.directory / 'unreadable.yml').write_text('jobs: {broken\n', encoding='utf-8')
         result = self.lint()

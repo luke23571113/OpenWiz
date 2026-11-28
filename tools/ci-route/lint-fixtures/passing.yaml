@@ -13,8 +13,6 @@ jobs:
   windows:
     runs-on:
       - windows-latest
-  reusable:
-    uses: ./.github/workflows/reusable.yml
   hosted-matrix:
     runs-on: ${{ matrix.runner }}
     strategy:
