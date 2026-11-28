@@ -66,6 +66,14 @@ def cdp_eval(conn, expression):
     return result.get("result", {}).get("value")
 
 
+def await_eval(conn, expression):
+    result = conn.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,
+                                           "returnByValue": True})
+    if result.get("exceptionDetails"):
+        raise AssertionError(result["exceptionDetails"].get("exception", {}).get("description", "extension evaluation failed"))
+    return result["result"].get("value")
+
+
 def dispatch_key(conn, name, code, modifiers=0):
     for kind in ("keyDown", "keyUp"):
         conn.call("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name,
@@ -89,6 +97,7 @@ class EngineServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.token, self.table, self.ids = TOKEN, fixture_table(), {}
         self.completes, self.events, self.refusals, self.hold_feedback = [], [], [], False
+        self.last_seq = {}
         self.slow_waiting, self.release_slow, self.slow_answered = (threading.Event() for _ in range(3))
         self.feedback_waiting, self.release_feedback = threading.Event(), threading.Event()
 
@@ -141,6 +150,10 @@ class Handler(BaseHTTPRequestHandler):
         prefix = body["prefix"]
         self.server.completes.append({"prefix": prefix, "surface": body["surface"], "seq": body["seq"],
                                       "session_id": body["session_id"], "origin": self.headers.get("Origin")})
+        session, seq = body["session_id"], body["seq"]
+        if seq <= self.server.last_seq.get(session, -1):
+            return self._json(200, {"schema": "openwiz.ghost.v1", "seq": seq, "suggestion": None})
+        self.server.last_seq[session] = seq
         if prefix == "slow":
             self.server.slow_waiting.set()
             if not self.server.release_slow.wait(5):
@@ -159,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
     def _feedback(self, body):
         if not isinstance(body, dict) or body.get("schema") != "openwiz.ghost.v1":
             return self._refuse(400, "invalid_request", "Body is not an event.")
-        if self.server.hold_feedback and body.get("outcome") == "dismissed":
+        if body.get("outcome") == self.server.hold_feedback:
             self.server.feedback_waiting.set()
             self.server.release_feedback.wait(5)
         self.server.events.append(body)
@@ -167,6 +180,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _refuse(self, status, code, message):
         self.server.refusals.append((status, code, self.headers.get("Origin")))
+        self.close_connection = True
         self._json(status, {"refusal": {"code": code, "message": message}})
 
     def _json(self, status, obj):
@@ -176,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -326,6 +342,75 @@ class BrowserTests(unittest.TestCase):
                                  "requests": len(new_reqs), "outcomes": [item["outcome"] for item in new_evs]})
         print("recorded " + json.dumps(recorded, separators=(",", ":")))
 
+    def test_reload_starts_an_independent_stream(self):
+        self.show("J1", " all recs")
+        self.insert("x")
+        wait_until(lambda: len(self.server.completes) == 2)
+        prior = self.server.completes[-1]
+        self.reload()
+        before = self.settled()
+        self.insert("J1")
+        wait_until(lambda: self.settled() > before)
+        self.assertEqual(self.ghost(), " all recs")
+        self.assertNotEqual(self.server.completes[-1]["session_id"], prior["session_id"])
+
+    def test_concurrent_tabs_start_independent_streams(self):
+        self.show("J1", " all recs")
+        port = self.server.server_address[1]
+        url = f"http://127.0.0.1:{port}/"
+        target_id = self.page.cdp.call("Target.createTarget", {"url": url})["targetId"]
+        target = next(t for t in list_targets(self.debug_port) if t.get("id") == target_id)
+        second = inject.Page(target["webSocketDebuggerUrl"], "127.0.0.1", port, TOKEN, SESSION, 80, url)
+        try:
+            second.boot()
+            wait_until(lambda: cdp_eval(second.cdp, "document.documentElement?.dataset.openwizGhost") == "on"
+                       and cdp_eval(second.cdp, "!!document.querySelector('#editor')"))
+            cdp_eval(second.cdp, f"{INS_JS}('J1')")
+            wait_until(lambda: cdp_eval(second.cdp, "document.documentElement.dataset.openwizSettled") == "1")
+            self.assertEqual(cdp_eval(second.cdp, GHOST_JS), " all recs")
+            self.assertNotEqual(self.server.completes[0]["session_id"], self.server.completes[1]["session_id"])
+        finally:
+            second.close()
+            self.page.cdp.call("Target.closeTarget", {"targetId": target_id})
+
+    def test_multiline_prefix_and_acceptance(self):
+        for markup in ("<p>J1</p><p>dem</p>", "<div>J1</div><div>dem</div>",
+                       "<p>J1<br><em>dem</em></p>"):
+            with self.subTest(markup=markup):
+                self.reload()
+                self.server.table["J1\ndemo"] = " all recs"
+                self.eval(f"document.querySelector('#editor').innerHTML={json.dumps(markup)}")
+                self.eval("document.querySelector('#editor').focus();getSelection().selectAllChildren("
+                          "document.querySelector('#editor'));getSelection().collapseToEnd()")
+                before = self.settled()
+                self.insert("o")
+                wait_until(lambda: self.settled() > before)
+                self.assertEqual(self.server.completes[-1]["prefix"], "J1\ndemo")
+                self.assertEqual(self.ghost(), " all recs")
+                self.key("ArrowRight", 39)
+                self.assertEqual(self.ghost(), "recs")
+                self.key("Tab", 9)
+                self.assertEqual(self.eval("document.querySelector('#editor').innerText"), "J1\ndemo all recs")
+                self.assertEqual(len(self.server.completes), 1)
+
+    def test_latest_completion_survives_held_typed_over_feedback(self):
+        self.show("J1", " all recs")
+        self.server.table["J1xy"] = " latest"
+        self.server.hold_feedback = "typed_over"
+        self.insert("x")
+        wait_until(self.server.feedback_waiting.is_set)
+        before = self.settled()
+        try:
+            self.insert("y")
+            wait_until(lambda: self.ghost() == " latest")
+            prefixes = [request["prefix"] for request in sorted(self.server.completes, key=lambda item: item["seq"])]
+            self.assertEqual(prefixes, ["J1", "J1x", "J1xy"])
+        finally:
+            self.server.release_feedback.set()
+        wait_until(lambda: self.settled() > before
+                   and sum(item["outcome"] == "typed_over" for item in self.server.events) == 1)
+        self.assertEqual((self.ghost(), self.composer()), (" latest", "J1xy"))
+
     def test_server_text_is_what_shows(self):
         self.insert("syn"); wait_until(lambda: self.ghost() == " thetic")
         self.assertEqual((self.composer(), len(self.server.completes)), ("syn", 1))
@@ -402,7 +487,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_esc_clears_before_feedback_and_resumes_after_trailing_space(self):
         self.show("J1", " all recs")
-        self.server.hold_feedback = True
+        self.server.hold_feedback = "dismissed"
         self.key("Escape", 27); wait_until(self.server.feedback_waiting.is_set)
         self.assertIsNone(self.ghost())
         self.key("Tab", 9, focus=False); self.server.release_feedback.set()
@@ -468,6 +553,44 @@ class InjectorTests(unittest.TestCase):
 
 
 class ExtensionTests(unittest.TestCase):
+    def test_extension_does_not_register_before_site_authorization(self):
+        manifest = json.loads((DIR / "manifest.json").read_text())
+        self.assertEqual(manifest.get("content_scripts", []), [])
+
+    def test_relay_refuses_other_origins_frames_and_missing_authorization(self):
+        with running_server() as server, running_server() as foreign:
+            ext, port = str(DIR), server.server_address[1]
+            origin = f"http://127.0.0.1:{port}"
+            other = f"http://127.0.0.1:{foreign.server_address[1]}"
+            with chrome_session((f"--disable-extensions-except={ext}", f"--load-extension={ext}")) as debug_port:
+                worker = self.worker_connection(debug_port)
+                try:
+                    variants = ((None, origin, origin, 0), (origin, other, other, 0),
+                                (origin, origin, other, 0), (origin, "null", origin, 0),
+                                (origin, origin, origin, 1))
+                    for authorized, sender_origin, sender_url, frame in variants:
+                        for route in ("complete", "feedback"):
+                            with self.subTest(authorized=authorized is not None, variant=variants.index(
+                                    (authorized, sender_origin, sender_url, frame)), route=route):
+                                await_eval(worker, f"chrome.storage.local.set({json.dumps(dict(token=TOKEN, port=port, origin=authorized))})")
+                                body = {"session_id": SESSION, "surface": "t3-code", "prefix": "J1", "seq": 1}
+                                if route == "feedback":
+                                    body = {"schema": "openwiz.ghost.v1", "outcome": "shown"}
+                                sender = dict(tab={"id": 1}, origin=sender_origin, url=sender_url + "/", frameId=frame)
+                                result = await_eval(worker, f"relay({json.dumps(dict(route=route, body=body))},"
+                                                    f"{{...{json.dumps(sender)}, id:chrome.runtime.id}})")
+                                self.assertEqual(result["status"], 403)
+                    self.assertEqual((server.completes, server.events), ([], []))
+                finally:
+                    worker.close()
+
+    def worker_connection(self, debug_port):
+        wait_until(lambda: any(t.get("url", "").endswith("/background.js") for t in list_targets(debug_port)))
+        target = next(t for t in list_targets(debug_port) if t.get("url", "").endswith("/background.js"))
+        worker = cdp.Cdp(target["webSocketDebuggerUrl"])
+        wait_until(lambda: cdp_eval(worker, "typeof chrome.storage") == "object")
+        return worker
+
     def test_unpacked_extension_options_transport_and_refusals(self):
         with running_server() as server:
             port, ext = server.server_address[1], str(DIR)
