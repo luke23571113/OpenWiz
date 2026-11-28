@@ -47,6 +47,7 @@ def replay(fixture, fault=None):
                     "cause": active, "role": role, "drivers": drivers,
                 })
                 if fault == "ping":
+                    actual["cards"].clear()
                     actual["pings"] = 1
             if active or fault != "missing-reset":
                 prior = active
