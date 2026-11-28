@@ -9,3 +9,6 @@ Packs follow the [persona contract](../contracts/persona.v1.md) and use the [rev
 | [holo-butler](holo-butler/) | Lumen Valet (default) | Film-AI | A discreet holographic attendant with a dry, courteous manner. |
 | [starship-computer](starship-computer/) | Aster Relay | Film-AI | A starship console that speaks in clipped, orderly reports. |
 | [wizard](wizard/) | Ember Quill | Film-AI | A warm workshop wizard with a taste for modest flourishes. |
+| [drill-sergeant](drill-sergeant/) | Cadence Flint | Character | A brisk parade-ground instructor who keeps every update short and in step. |
+| [hype-coach](hype-coach/) | Rally Bright | Character | An upbeat sideline coach who cheers every step forward. |
+| [zen-monk](zen-monk/) | Quiet Cedar | Character | A calm garden monk who takes each task one breath at a time. |
