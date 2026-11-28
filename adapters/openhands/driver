@@ -3,7 +3,7 @@
 # and picks the address; this driver sends it only a host name, a method, a path and a body, and never names, reads
 # or prints the key. It shows no text the host answered: each error names only the status, the method and the path.
 import fcntl, hashlib, json, os, re, subprocess, sys, time, uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 sys.dont_write_bytecode = True
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,12 +132,12 @@ def conversation(run, timeout=110):
     return conv
 
 
-def lookup(run):
-    conv = conversation(run)
+def lookup(run, timeout=110):
+    conv = conversation(run, timeout=timeout)
     if conv:
         return 'ready', conv
     path = '/api/v1/app-conversations/start-tasks/search?conversation_id__eq=' + run
-    _, tasks = ask('GET', path)
+    _, tasks = ask('GET', path, timeout=timeout)
     items = tasks.get('items') if isinstance(tasks, dict) else None
     if not (isinstance(items, list) and len(items) <= 1 and all(isinstance(t, dict) for t in items)):
         raise untrusted(run, 'GET', path)
@@ -147,7 +147,7 @@ def lookup(run):
     if status not in TASK or made is not None and not same(made, run):
         raise untrusted(run, 'GET', path)
     if status == 'READY':
-        conv = conversation(run)
+        conv = conversation(run, timeout=timeout)
         return ('ready', conv) if conv else ('stopped', None)
     return ('failed' if status == 'ERROR' else 'starting'), None
 
@@ -163,16 +163,22 @@ def started(run):
 
 def send(run, conv, message, end):
     path = '/api/v1/app-conversations/%s/send-message' % run
-    while time.monotonic() < end:
+    while (left := end - time.monotonic()) > 0:
         if conv['sandbox_status'] == 'PAUSED':
-            act(run, 'POST', '/api/v1/sandboxes/%s/resume' % conv['sandbox_id'], timeout=end - time.monotonic())
-        status, _ = act(run, 'POST', path, message, also=(409,), timeout=end - time.monotonic())
+            act(run, 'POST', '/api/v1/sandboxes/%s/resume' % conv['sandbox_id'], timeout=max(0.25, left))
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+        status, _ = act(run, 'POST', path, message, also=(409,), timeout=max(0.25, left))
         if status != 409:
             return
         if end - time.monotonic() <= POLL:
             break
         time.sleep(POLL)
-        conv = conversation(run, timeout=end - time.monotonic())
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        conv = conversation(run, timeout=max(0.25, left))
         if conv is None:
             raise Refused('OpenHands Cloud no longer has conversation %s' % run, 'check run %s before waking it' % run)
     raise Refused('run %s\'s sandbox did not come back on OpenHands Cloud' % run, 'wake run %s again soon' % run)
@@ -209,9 +215,6 @@ def stop(run):
     state, conv = started(run)
     if state == 'starting':
         raise Refused('run %s is still starting on OpenHands Cloud' % run, 'stop run %s again in a minute' % run)
-    if state == 'unknown' and os.path.isfile(receipt(run)):
-        raise Refused('OpenHands Cloud has not confirmed the outcome of start for run %s' % run,
-                      'check run %s and any pending start in OpenHands Cloud, then see the driver README' % run)
     if state == 'ready':
         end_run(run, conv)
     forget_start(run)
@@ -237,46 +240,52 @@ def start_lock():
 def reserve_start(request):
     identity = dict(request, repository=request['repository'].lower(), harness=HARNESSES[request['harness']])
     fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    with start_lock():
-        for name in os.listdir(STATE):
-            if not re.fullmatch(UUID + r'\.pending', name):
-                continue
-            run = name.removesuffix('.pending')
-            with open(receipt(run)) as saved:
-                found = saved.read()
-            if not re.fullmatch(r'[0-9a-f]{64}', found):
-                raise Refused('the pending start for run %s is unreadable' % run,
-                              'check run %s in OpenHands Cloud, then see the driver README' % run)
-            if found == fingerprint:
-                return run, False
-        run = str(uuid.uuid4())
-        pending = os.path.join(STATE, 'start.new')
-        with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as saved:
-            saved.write(fingerprint)
-            saved.flush()
-            os.fsync(saved.fileno())
-        os.replace(pending, receipt(run))
-        return run, True
+    for name in os.listdir(STATE):
+        if not re.fullmatch(UUID + r'\.pending', name):
+            continue
+        run = name.removesuffix('.pending')
+        if pending_fingerprint(run) == fingerprint:
+            return run, False
+    run = str(uuid.uuid4())
+    pending = os.path.join(STATE, 'start.new')
+    with os.fdopen(os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as saved:
+        saved.write(fingerprint)
+        saved.flush()
+        os.fsync(saved.fileno())
+    os.replace(pending, receipt(run))
+    return run, True
+
+
+def pending_fingerprint(run):
+    path = receipt(run)
+    if not os.path.islink(path) and os.path.isfile(path):
+        with open(path) as saved:
+            fingerprint = saved.read()
+        if re.fullmatch(r'[0-9a-f]{64}', fingerprint):
+            return fingerprint
+    raise Refused('the pending start for run %s is unreadable' % run,
+                  'check run %s and its pending start receipt, then retry' % run)
 
 
 def forget_start(run):
-    if os.path.isfile(receipt(run)):
-        with start_lock():
-            try:
-                os.unlink(receipt(run))
-            except FileNotFoundError:
-                pass
+    if os.path.lexists(receipt(run)):
+        pending_fingerprint(run)
+        os.unlink(receipt(run))
 
 
 def recover_start(run, why):
     end = time.monotonic() + WAIT
     while True:
         try:
-            conv = conversation(run, timeout=max(0.25, end - time.monotonic()))
+            state, conv = lookup(run, timeout=max(0.25, end - time.monotonic()))
         except Refused:
-            conv = None
-        if conv and conv['sandbox_status'] not in ('ERROR', 'MISSING'):
+            state = 'unknown'
+        if state == 'starting' or (state == 'ready' and conv['sandbox_status'] not in ('ERROR', 'MISSING')):
             return
+        if state in ('failed', 'stopped'):
+            forget_start(run)
+            error = 'never started on OpenHands Cloud' if state == 'failed' else 'is stopped'
+            raise Refused('run %s %s' % (run, error), 'start a new run')
         left = end - time.monotonic()
         if left <= 0:
             raise Refused('run %s may have started: %s' % (run, why),
@@ -301,7 +310,7 @@ def start(req):
               'title': 'OpenWiz: %s#%d' % (req['repository'], req['ticket']), 'initial_message': message,
               'conversation_id': run}
     path = '/api/v1/app-conversations'
-    rejected = (400, 401, 403, 422)
+    rejected = (400, 401, 403, 422, 429)
     try:
         status, task = ask('POST', path, create, also=rejected)
         if status == 200:
@@ -314,6 +323,9 @@ def start(req):
         why = e.args[0] if isinstance(e, Refused) else 'the driver failed: ' + type(e).__name__
         recover_start(run, why)
     else:
+        if status == 429:
+            forget_start(run)
+            raise Refused('OpenHands Cloud rate limited start for run %s' % run, 'wait a minute, then start again')
         if status in rejected or task['status'] == 'ERROR':
             forget_start(run)
             raise Refused('OpenHands Cloud refused to start run %s' % run,
@@ -336,11 +348,16 @@ def answer(cmd):
         if req['harness'] not in HARNESSES:
             raise Refused('harness %s is not one OpenHands Cloud runs for OpenWiz' % req['harness'],
                           'use claude-code (or claude) or codex')
-        return start(req)
+        with start_lock():
+            return start(req)
     if cmd in ('wake', 'stop'):
         run = read(RUN)['run']
         try:
-            return (wake if cmd == 'wake' else stop)(run)
+            if cmd == 'wake':
+                return wake(run)
+            lock = start_lock() if os.path.lexists(receipt(run)) else nullcontext()
+            with lock:
+                return stop(run)
         except Exception as e:
             why = e.args[0] if isinstance(e, Refused) else 'the driver failed: ' + type(e).__name__
             if isinstance(e, Refused) and run in why:
