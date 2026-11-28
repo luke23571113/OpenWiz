@@ -269,16 +269,10 @@ fn bench_reads_the_opt_in_log() {
     log::append_event(&state, &accepted).unwrap();
     assert_eq!(log::read_events(&state).unwrap().len(), 2);
     let path = log::events_path(&state);
-    let schema = read_json(&repo_root().join("contracts/ghost.v1.schema.json"));
-    let source = schema["$defs"]["bench_source"]["enum"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|source| !matches!(source.as_str(), Some("fixtures" | "sent")))
-        .unwrap();
+    let source = log_source();
     let args = [
         "--source",
-        source.as_str().unwrap(),
+        source.as_str(),
         "--replay",
         path.to_str().unwrap(),
     ];
@@ -287,7 +281,7 @@ fn bench_reads_the_opt_in_log() {
     let report: Value = serde_json::from_str(&stdout).unwrap();
     let errors = validate("bench_report", &report);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
-    assert_eq!(&report["source"], source);
+    assert_eq!(report["source"], source.as_str());
     assert_eq!(report["messages"], 1);
     assert_eq!(report["overall"]["shown"], 1);
     assert_eq!(report["overall"]["accepted"], 1);
@@ -366,6 +360,18 @@ fn sent_bench_reads_skill_json_from_openwiz_ghost_home() {
     let _ = fs::remove_dir_all(&home);
 }
 
+fn log_source() -> String {
+    let schema = read_json(&repo_root().join("contracts/ghost.v1.schema.json"));
+    let sources = schema["$defs"]["bench_source"]["enum"].as_array().unwrap();
+    let mut rest = sources
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|source| !matches!(*source, "fixtures" | "sent"));
+    let source = rest.next().unwrap().to_owned();
+    assert_eq!(rest.next(), None);
+    source
+}
+
 fn shown_event(id: &str) -> Value {
     json!({
         "schema": "openwiz.ghost.v1", "kind": "event", "at": "2026-11-24T12:00:00Z",
@@ -407,7 +413,7 @@ fn bench_twice_leaves_the_log(name: &str, source: &str) {
             "run {run} of bench --source {source} changed the opt-in log"
         );
     }
-    let (code, stdout, stderr) = run_bench(&["--source", "log"], &env);
+    let (code, stdout, stderr) = run_bench(&["--source", log_source().as_str()], &env);
     assert_eq!(code, 0, "{stderr}");
     let report: Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(report["messages"], 1);
