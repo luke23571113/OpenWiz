@@ -314,15 +314,17 @@ pub(crate) fn write_settings<T>(
         return Err(SetError::Read("Cannot lock settings."));
     }
     let current = read_json_at(&directory, SETTINGS_NAME)?;
-    let (proposed, result) = change(current)?;
-    let offered = read_json_at(CWD, openwiz_core::models::SNAPSHOT_FILE)
-        .ok()
-        .flatten()
-        .and_then(|value| serde_json::from_value::<settings::OfferedModels>(value).ok());
+    let (proposed, result) = change(current.clone())?;
     let adapters = adapter_directory();
     settings::write_checked(
+        current.as_ref(),
         &proposed,
-        offered.as_ref(),
+        || {
+            read_json_at(CWD, openwiz_core::models::SNAPSHOT_FILE)
+                .ok()
+                .flatten()
+                .and_then(|value| serde_json::from_value(value).ok())
+        },
         |driver| {
             adapters
                 .as_ref()

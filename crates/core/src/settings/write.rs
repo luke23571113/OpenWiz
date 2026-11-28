@@ -46,11 +46,12 @@ pub enum WriteError<E> {
 }
 
 pub fn write_checked<'de, D: Deserializer<'de> + Clone, E>(
+    previous: Option<D>,
     document: D,
-    offered: Option<&OfferedModels>,
+    offered: impl FnOnce() -> Option<OfferedModels>,
     installed: impl Fn(&str) -> bool,
     publish: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), WriteError<E>> {
-    check(document, offered, installed).map_err(WriteError::Refused)?;
+    check(previous, document, offered, installed).map_err(WriteError::Refused)?;
     publish().map_err(WriteError::Publish)
 }

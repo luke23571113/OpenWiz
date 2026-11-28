@@ -35,9 +35,11 @@ on the owner's request. Pass the source as one argument, for example
 The value is one argument and keeps its JSON type when it is valid JSON.
 Use the same member path escaping as `show`.
 
-The command validates the whole proposed file, using the saved offered-models
-snapshot and the installed drivers. It refuses an invalid change with exit 5
-and leaves the file byte for byte unchanged. A successful save reports the old
-and new value and keeps the ten most recent earlier versions. See the
+The command validates the whole proposed file against the stored settings
+contract. It checks new or changed model picks and accounts against the saved
+offered-models snapshot, and new or changed driver entries against the installed
+drivers. It refuses an invalid change with exit 5 and leaves the file byte for
+byte unchanged. A successful save reports the old and new value and keeps the
+ten most recent earlier versions. See the
 [settings command contract](../contracts/settings-cli.v1.md) for exit codes and
 JSON answers.
