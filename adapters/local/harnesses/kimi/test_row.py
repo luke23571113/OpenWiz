@@ -34,19 +34,24 @@ NOT_SIGNED_OUT = ['error: failed to run prompt: provider my-openai has no creden
                   'error: failed to run prompt: no default model configured',
                   '{"role":"assistant","content":"the provider is managed:kimi-code"}']
 
-OVERLOAD = 'error: failed to run prompt: provider.overloaded: llm request failed'
+LIMIT_CASES = [
+    ('1', 'overload', 'error: failed to run prompt: provider.overloaded: llm request failed'),
+    ('rate-limit', 'rate limit with a message', 'error: failed to run prompt: provider.rate_limit: llm request failed'),
+    ('rate-limit-empty', 'rate limit without a message', 'error: failed to run prompt: provider.rate_limit:'),
+]
 
 
-def model_and_limit():
+def model_and_limit(limit, label, diagnostic):
     with ThrowawayMachine(os.path.dirname(HERE), 'kimi', 'kimi', FAKE, 'auto') as env:
         request = {'repository': 'example/site', 'ticket': 7, 'skill': 'build-ticket', 'harness': 'kimi',
                    'model': START[-1]}
         code, _ = env.driver('start', dict(request, model='synthetic-unknown'), FAKE_CLI_RECORD_ONLY='1')
         if code != 1 or env.records():
             return ['an unknown model did not refuse without starting a turn']
-        code, error = env.driver('start', request, FAKE_CLI_LIMIT='1', FAKE_CLI_RECORD_ONLY='1')
+        bad = []
+        code, error = env.driver('start', request, FAKE_CLI_LIMIT=limit, FAKE_CLI_RECORD_ONLY='1')
         if code != 1 or 'usage limit' not in error.get('error', ''):
-            return ['the driver did not recognize the fake Kimi overload as a row usage limit']
+            bad.append(f'{label}: the driver did not recognize the first-turn failure as a row usage limit')
 
         code, run = env.driver('start', request, FAKE_CLI_RECORD_ONLY='1')
         if code != 0:
@@ -56,24 +61,28 @@ def model_and_limit():
             if first['argv'][-2:] != ['-m', request['model']]:
                 return ['the start changed the model argument']
             with open(env.wrapper, 'r+') as f:
-                wrapper = f.read().replace("t.START['effort'] = t.EFFORT",
-                                           't.SELF = __file__\nt.limit_sleep = lambda seconds, run: seconds == 60.0')
+                wrapper = f.read()
+                anchor = "t.START['effort'] = t.EFFORT"
+                if wrapper.count(anchor) != 1:
+                    return bad + ['the driver wrapper has no unique anchor for the retry wait check']
                 f.seek(0)
-                f.write(wrapper)
+                f.write(wrapper.replace(anchor, 't.SELF = __file__\nt.limit_sleep = lambda seconds, run: seconds == 60.0'))
                 f.truncate()
-            code, _ = env.driver('wake', run, env.wrapper, FAKE_CLI_LIMIT='1', FAKE_CLI_RECORD_ONLY='1')
+            before_wake = len(env.calls())
+            code, _ = env.driver('wake', run, env.wrapper, FAKE_CLI_LIMIT=limit, FAKE_CLI_RECORD_ONLY='1')
             if code != 0:
                 return ['the wake after a successful start was refused']
             supervisor = env.state_of(run['run'])['turns'][1]['supervisor']
             if not until(lambda: since(supervisor) is None):
                 return ['the retry supervisor did not finish']
             log = env.log(run['run'])
-            if log.splitlines().count(OVERLOAD) != 2 or log.count('resume on the same model') != 1:
-                return ['the overload did not trigger exactly one automatic retry']
-            woken, retried = [call['argv'] for call in env.calls()[-2:]]
+            calls = [call['argv'] for call in env.calls()[before_wake:]]
+            if len(calls) != 2 or log.splitlines().count(diagnostic) != 2 or log.count('resume on the same model') != 1:
+                return bad + [f'{label}: the wake failure did not trigger exactly one automatic retry']
+            woken, retried = calls
             if woken != retried or len(woken) != 4 or woken[:3] != ['-S', first['session'], '-p']:
-                return ['the automatic retry did not wake the same session without a model override']
-            return []
+                bad.append(f'{label}: the retry did not wake the same session without a model override')
+            return bad
         finally:
             env.driver('stop', run)
 
@@ -160,14 +169,16 @@ def main():
             if sessions[2:] != ['fake-1', 'fake-2']:
                 bad.append('the fake\'s woken turns got %r' % sessions[2:])
         bad += signed_out(folder)
-        p = run(START, folder, FAKE_CLI_LIMIT='1')
-        if p.returncode != 1 or p.stderr != OVERLOAD + '\n':
-            bad.append('the fake did not emit the exact Kimi overload line on stderr and exit 1')
+        for limit, label, diagnostic in LIMIT_CASES:
+            p = run(START, folder, FAKE_CLI_LIMIT=limit)
+            if p.returncode != 1 or p.stderr != diagnostic + '\n':
+                bad.append(f'{label}: the fake did not emit the exact Kimi diagnostic on stderr and exit 1')
         bad += background_shape(folder)
-    bad += model_and_limit()
+    for limit, label, diagnostic in LIMIT_CASES:
+        bad += model_and_limit(limit, label, diagnostic)
     for line in bad:
         print('fail: ' + line)
-    print('fail' if bad else 'pass: Kimi command lines, model alias, login, daemon and same-session overload retry')
+    print('fail' if bad else 'pass: Kimi command lines, model alias, login, daemon and same-session limit retry')
     return 1 if bad else 0
 
 
