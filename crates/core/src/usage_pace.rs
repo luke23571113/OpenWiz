@@ -6,12 +6,29 @@ pub enum Pace {
 }
 
 pub fn classify_pace(
-    _baseline: (f64, i64),
-    _current: (f64, i64),
-    _target: (f64, i64),
-    _margin: f64,
+    (baseline_amount, baseline_time): (f64, i64),
+    (current_amount, current_time): (f64, i64),
+    (target_amount, target_time): (f64, i64),
+    margin: f64,
 ) -> Pace {
-    Pace::OnPace
+    let expected = if current_time >= target_time {
+        target_amount
+    } else if current_time <= baseline_time {
+        baseline_amount
+    } else {
+        let elapsed = i128::from(current_time) - i128::from(baseline_time);
+        let duration = i128::from(target_time) - i128::from(baseline_time);
+        let fraction = elapsed as f64 / duration as f64;
+        baseline_amount + (target_amount - baseline_amount) * fraction
+    };
+
+    if current_amount > expected + margin {
+        Pace::Ahead
+    } else if current_amount < expected - margin {
+        Pace::Behind
+    } else {
+        Pace::OnPace
+    }
 }
 
 #[cfg(test)]
