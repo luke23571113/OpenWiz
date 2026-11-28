@@ -2,8 +2,12 @@
 
 (function () {
   if (document.documentElement.dataset.openwizGhost === "on") return;
-  var sessionId = globalThis.__openwizGhostSession;
-  if (typeof sessionId !== "string" || sessionId.length === 0) return;
+  var sessionPrefix = globalThis.__openwizGhostSession;
+  if (typeof sessionPrefix !== "string" || sessionPrefix.length === 0) return;
+  var sessionNonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+    return byte.toString(16).padStart(2, "0");
+  }).join("");
+  var sessionId = sessionPrefix + "-" + sessionNonce;
   var longPressMs = globalThis.__openwizGhostLongPressMs;
   if (typeof longPressMs !== "number" || !Number.isFinite(longPressMs) || longPressMs < 1) {
     longPressMs = 500;
@@ -50,27 +54,51 @@
     return focused;
   }
 
+  var EDITOR_BLOCKS = new Set(["P", "DIV", "PRE", "BLOCKQUOTE", "UL", "OL", "LI",
+    "H1", "H2", "H3", "H4", "H5", "H6"]);
+
+  function draftText(editor, boundaryNode, boundaryOffset) {
+    var parts = [];
+
+    function walk(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(node === boundaryNode ? node.data.slice(0, boundaryOffset) : node.data);
+        return node === boundaryNode;
+      }
+      if (node.nodeName === "BR") {
+        var placeholder = node.classList.contains("ProseMirror-trailingBreak")
+          || (!node.nextSibling && (!node.previousSibling || node.previousSibling.nodeName === "BR"));
+        if (!placeholder) parts.push("\n");
+        return false;
+      }
+      var children = node.childNodes;
+      var end = node === boundaryNode ? boundaryOffset : children.length;
+      for (var i = 0; i < end; i += 1) {
+        var child = children[i];
+        if (i > 0 && (EDITOR_BLOCKS.has(child.nodeName) || EDITOR_BLOCKS.has(children[i - 1].nodeName))) {
+          parts.push("\n");
+        }
+        if (walk(child)) return true;
+      }
+      return node === boundaryNode;
+    }
+
+    walk(editor);
+    return parts.join("");
+  }
+
   function collapsedCaretPrefix(editor) {
     if (!editor || !editor.isConnected) return null;
     var sel = window.getSelection();
     if (!sel || !sel.rangeCount || !sel.isCollapsed || !sel.anchorNode || !editor.contains(sel.anchorNode)) {
       return null;
     }
-    var range = document.createRange();
-    range.selectNodeContents(editor);
-    range.setEnd(sel.anchorNode, sel.anchorOffset);
-    return range.toString();
-  }
-
-  function editorText(editor) {
-    var range = document.createRange();
-    range.selectNodeContents(editor);
-    return range.toString();
+    return draftText(editor, sel.anchorNode, sel.anchorOffset);
   }
 
   function caretAtEnd(editor) {
     var prefix = collapsedCaretPrefix(editor);
-    return prefix !== null && prefix === editorText(editor);
+    return prefix !== null && prefix === draftText(editor);
   }
 
   function canAccept(editor) {
@@ -367,7 +395,7 @@
     if (state.suggestion) {
       var prevSuggestion = state.suggestion;
       clearSuggestion();
-      await feedback("typed_over", 0, prevSuggestion);
+      void feedback("typed_over", 0, prevSuggestion);
     }
     if (suppressed(next)) {
       render();

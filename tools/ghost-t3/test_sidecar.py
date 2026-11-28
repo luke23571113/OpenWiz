@@ -66,9 +66,9 @@ def cdp_eval(conn, expression):
     return result.get("result", {}).get("value")
 
 
-def await_eval(conn, expression):
+def await_eval(conn, expression, user_gesture=False):
     result = conn.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,
-                                           "returnByValue": True})
+                                           "returnByValue": True, "userGesture": user_gesture})
     if result.get("exceptionDetails"):
         raise AssertionError(result["exceptionDetails"].get("exception", {}).get("description", "extension evaluation failed"))
     return result["result"].get("value")
@@ -322,22 +322,28 @@ class BrowserTests(unittest.TestCase):
         recorded = []
         for case in CASES["cases"]:
             self.reload()
+            session = None
             for index, step in enumerate(case["steps"]):
                 reqs, evs = len(self.server.completes), len(self.server.events)
                 self.act(step)
+                if step["expected_events"]:
+                    wait_until(lambda: len(self.server.events) >= evs + len(step["expected_events"]))
                 self.assertEqual((self.composer(), self.ghost()), (step["expected_text"], step["expected_ghost"]), case["name"])
                 new_reqs = self.server.completes[reqs:]
                 if step["expected_request"]:
                     self.assertEqual(len(new_reqs), 1, case["name"])
+                    session = session or new_reqs[0]["session_id"]
+                    self.assertTrue(session.startswith(SESSION + "-"))
                     self.assertEqual((new_reqs[0]["prefix"], new_reqs[0]["surface"], new_reqs[0]["session_id"], new_reqs[0]["origin"]),
-                                     (step["expected_text"], "t3-code", SESSION, None))
+                                     (step["expected_text"], "t3-code", session, None))
                 else:
                     self.assertEqual(new_reqs, [], case["name"])
                 new_evs = self.server.events[evs:]
                 self.assertEqual([item["outcome"] for item in new_evs], step["expected_events"], case["name"])
                 for item in new_evs:
                     expected_chars = 0 if item["outcome"] in ZERO else CHARS[(case["name"], index)]
-                    self.assertEqual((item["chars_accepted"], item["surface"]), (expected_chars, "t3-code"), case["name"])
+                    self.assertEqual((item["chars_accepted"], item["surface"], item["session_id"]),
+                                     (expected_chars, "t3-code", session), case["name"])
                 recorded.append({"case": case["name"], "text": self.composer(), "ghost": self.ghost(),
                                  "requests": len(new_reqs), "outcomes": [item["outcome"] for item in new_evs]})
         print("recorded " + json.dumps(recorded, separators=(",", ":")))
@@ -390,7 +396,9 @@ class BrowserTests(unittest.TestCase):
                 self.key("ArrowRight", 39)
                 self.assertEqual(self.ghost(), "recs")
                 self.key("Tab", 9)
-                self.assertEqual(self.eval("document.querySelector('#editor').innerText"), "J1\ndemo all recs")
+                rendered_break = "\n\n" if markup.startswith("<p>J1</p>") else "\n"
+                self.assertEqual(self.eval("document.querySelector('#editor').innerText"),
+                                 "J1" + rendered_break + "demo all recs")
                 self.assertEqual(len(self.server.completes), 1)
 
     def test_latest_completion_survives_held_typed_over_feedback(self):
@@ -592,7 +600,7 @@ class ExtensionTests(unittest.TestCase):
         return worker
 
     def test_unpacked_extension_options_transport_and_refusals(self):
-        with running_server() as server:
+        with running_server() as server, running_server() as foreign:
             port, ext = server.server_address[1], str(DIR)
             with chrome_session((f"--disable-extensions-except={ext}", f"--load-extension={ext}")) as debug_port:
                 wait_until(lambda: any(t.get("type") == "service_worker" and t.get("url", "").startswith("chrome-extension://")
@@ -603,26 +611,88 @@ class ExtensionTests(unittest.TestCase):
                 conn = cdp.Cdp(next(t["webSocketDebuggerUrl"] for t in targets if t.get("type") == "page"))
                 try:
                     conn.call("Page.enable")
-                    def save_options(tok, prt, want):
-                        conn.call("Page.navigate", {"url": f"chrome-extension://{ext_id}/options.html"})
-                        wait_until(lambda: cdp_eval(conn, "location.pathname === '/options.html' && document.readyState === 'complete'"))
-                        cdp_eval(conn, f"document.querySelector('#token').value={json.dumps(tok)};"
-                                 f"document.querySelector('#port').value={json.dumps(str(prt))};document.querySelector('form').requestSubmit()")
-                        wait_until(lambda: cdp_eval(conn, "document.querySelector('#status').textContent") == want)
+                    origin = f"http://127.0.0.1:{port}"
+                    other = f"http://127.0.0.1:{foreign.server_address[1]}"
+
+                    options_openings = 0
+
+                    def open_options():
+                        nonlocal options_openings
+                        options_openings += 1
+                        query = f"?open={options_openings}"
+                        conn.call("Page.navigate", {"url": f"chrome-extension://{ext_id}/options.html{query}"})
+                        wait_until(lambda: cdp_eval(conn, f"location.search === {json.dumps(query)} "
+                                                         "&& document.querySelector('button')?.disabled === false"))
+
+                    def submit_options(tok, prt, site, want):
+                        await_eval(conn, f"document.querySelector('#token').value={json.dumps(tok)};"
+                                         f"document.querySelector('#port').value={json.dumps(str(prt))};"
+                                         f"document.querySelector('#origin').value={json.dumps(site)};"
+                                         "document.querySelector('form').requestSubmit()", user_gesture=True)
+                        wait_until(lambda: cdp_eval(conn, "document.querySelector('#status').textContent.length > 0"))
+                        self.assertEqual(cdp_eval(conn, "document.querySelector('#status').textContent"), want)
+
+                    def save_options(tok, prt, want, site=origin):
+                        open_options()
+                        submit_options(tok, prt, site, want)
                     save_options("", 17417, "A pairing token is required.")
                     save_options(TOKEN, 99999, "Port must be from 1 to 65535.")
-                    save_options(TOKEN, port, "Saved on this browser.")
-                    conn.call("Page.navigate", {"url": f"http://127.0.0.1:{port}/?ext=1"})
-                    wait_until(lambda: cdp_eval(conn, "document.documentElement.dataset.openwizGhost") == "on")
+                    save_options(TOKEN, port, "Enter the T3 Code origin, including its port if needed.", "")
+                    open_options()
+                    self.assertEqual(await_eval(conn, "chrome.scripting.getRegisteredContentScripts()"), [])
+                    submit_options(TOKEN, port, "https://*.example.com",
+                                   "Enter the T3 Code origin, including its port if needed.")
+                    submit_options(TOKEN, port, origin, "Saved on this browser. Reload T3 Code.")
+
+                    def settings():
+                        return await_eval(conn, "chrome.storage.local.get(['origin','token','port'])")
+
+                    def matches():
+                        return await_eval(conn, "chrome.scripting.getRegisteredContentScripts().then(s=>s.map(x=>x.matches))")
+
+                    self.assertEqual(matches(), [[origin + "/*"]])
+                    self.assertEqual(settings(), dict(origin=origin, token=TOKEN, port=port))
+                    cdp_eval(conn, "globalThis.fixtureSet = chrome.storage.local.set;"
+                                   "chrome.storage.local.set = () => Promise.reject(new Error('fixture write failure'))")
+                    submit_options("wrong", port, other, "Could not save settings. Try again.")
+                    self.assertEqual(settings(), dict(origin=origin, token=TOKEN, port=port))
+                    self.assertEqual(matches(), [[origin + "/*"]])
+                    cdp_eval(conn, "chrome.storage.local.set = globalThis.fixtureSet")
+                    submit_options(TOKEN, port, other, "Saved on this browser. Reload T3 Code.")
+                    self.assertEqual(settings(), dict(origin=other, token=TOKEN, port=port))
+                    self.assertEqual(matches(), [[other + "/*"]])
+                    submit_options(TOKEN, port, origin, "Saved on this browser. Reload T3 Code.")
+
+                    conn.call("Page.navigate", {"url": other + "/?foreign"})
+                    wait_until(lambda: cdp_eval(conn, "location.search === '?foreign' && document.readyState === 'complete' "
+                                                     "&& !!document.querySelector('#editor')"))
+                    cdp_eval(conn, f"{INS_JS}('J1')")
+                    self.assertIsNone(cdp_eval(conn, "document.documentElement.dataset.openwizGhost"))
+                    self.assertEqual((server.completes, foreign.completes), ([], []))
+
+                    conn.call("Page.navigate", {"url": origin + "/?ext=1"})
+                    wait_until(lambda: cdp_eval(conn, "location.search === '?ext=1' "
+                                                     "&& document.documentElement?.dataset.openwizGhost === 'on' "
+                                                     "&& !!document.querySelector('#editor')"))
                     cdp_eval(conn, f"{INS_JS}('J1')"); wait_until(lambda: cdp_eval(conn, GHOST_JS) == " all recs")
                     self.assertIsNone(server.completes[-1]["origin"])
                     dispatch_key(conn, "Tab", 9); wait_until(lambda: cdp_eval(conn, f"{COMP_JS}('#editor')") == "J1 all recs")
                     cdp_eval(conn, f"fetch('http://127.0.0.1:{port}/ghost/v1/complete',{{method:'POST',"
                              f"headers:{{'Content-Type':'application/json','Authorization':'Bearer {TOKEN}'}},body:'{{}}'}}).catch(()=>{{}})")
                     wait_until(lambda: any(s == 403 and c == "origin_not_allowed" for s, c, _ in server.refusals))
-                    save_options("wrong", port, "Saved on this browser.")
-                    conn.call("Page.navigate", {"url": f"http://127.0.0.1:{port}/?ext=2"})
-                    wait_until(lambda: cdp_eval(conn, "document.documentElement.dataset.openwizGhost") == "on")
+                    first = server.completes[-1]
+                    conn.call("Page.navigate", {"url": origin + "/?ext=reload"})
+                    wait_until(lambda: cdp_eval(conn, "location.search === '?ext=reload' "
+                                                     "&& document.documentElement?.dataset.openwizGhost === 'on' "
+                                                     "&& !!document.querySelector('#editor')"))
+                    cdp_eval(conn, f"{INS_JS}('J1')")
+                    wait_until(lambda: cdp_eval(conn, GHOST_JS) == " all recs")
+                    self.assertNotEqual(first["session_id"], server.completes[-1]["session_id"])
+                    save_options("wrong", port, "Saved on this browser. Reload T3 Code.")
+                    conn.call("Page.navigate", {"url": origin + "/?ext=2"})
+                    wait_until(lambda: cdp_eval(conn, "location.search === '?ext=2' "
+                                                     "&& document.documentElement?.dataset.openwizGhost === 'on' "
+                                                     "&& !!document.querySelector('#editor')"))
                     cdp_eval(conn, f"{INS_JS}('J1')")
                     wait_until(lambda: any(s == 401 and c == "invalid_token" for s, c, _ in server.refusals))
                     self.assertIsNone(cdp_eval(conn, GHOST_JS))
