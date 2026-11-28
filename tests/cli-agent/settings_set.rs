@@ -193,6 +193,139 @@ fn settings_set_checks_catalogue_and_installed_drivers() {
     assert_eq!(answer(&output, 0)["kind"], "changed");
 }
 
+fn retired_opus_home() -> (Sandbox, Value) {
+    let initial = fixture("settings/valid/full.json");
+    let home = home(&initial);
+    let mut snapshot = fixture("models/list/models-offered.json");
+    for harness in snapshot["harnesses"].as_array_mut().unwrap() {
+        harness["models"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|model| model["model"] != "claude-opus-5-5");
+    }
+    fs::write(
+        home.0.join("docs/agents/models-offered.json"),
+        snapshot.to_string(),
+    )
+    .unwrap();
+    (home, initial)
+}
+
+fn saved_after_set(home: &Sandbox, path: &str, value: &str, version: u64) -> Value {
+    let output = set(home, path, value, "Wiz chat", true);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "set {path}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = answer(&output, 0);
+    assert_eq!(result["version"], version);
+    assert_eq!(result["changes"][0]["path"], path);
+    serde_json::from_slice(&fs::read(file(home)).unwrap()).unwrap()
+}
+
+#[test]
+fn settings_set_inventory_ignores_retired_picks_for_telemetry() {
+    let (home, initial) = retired_opus_home();
+    let saved = saved_after_set(&home, "telemetry", "true", 4);
+    assert_eq!(saved["telemetry"], true);
+    assert_eq!(saved["roles"], initial["roles"]);
+}
+
+#[test]
+fn settings_set_inventory_repairs_retired_builder() {
+    let (home, initial) = retired_opus_home();
+    let saved = saved_after_set(&home, "roles.builder.model", "claude-sonnet-5-5", 4);
+    assert_eq!(saved["roles"]["builder"]["model"], "claude-sonnet-5-5");
+    assert_eq!(
+        saved["roles"]["builder"]["fallback"],
+        initial["roles"]["builder"]["fallback"]
+    );
+    assert_eq!(
+        saved["roles"]["orchestrator"],
+        initial["roles"]["orchestrator"]
+    );
+}
+
+#[test]
+fn settings_set_inventory_repairs_retired_orchestrator() {
+    let (home, initial) = retired_opus_home();
+    let saved = saved_after_set(&home, "roles.orchestrator.model", "claude-sonnet-5-5", 4);
+    assert_eq!(saved["roles"]["orchestrator"]["model"], "claude-sonnet-5-5");
+    assert_eq!(saved["roles"]["builder"], initial["roles"]["builder"]);
+}
+
+#[test]
+fn settings_set_inventory_repairs_fallback_with_retired_primary() {
+    let (home, initial) = retired_opus_home();
+    let mut fallback = initial["roles"]["builder"]["fallback"].clone();
+    fallback[0]["model"] = json!("syn-missing");
+    assert_eq!(
+        refused(&home, "roles.builder.fallback", &fallback.to_string()),
+        "A settings model or effort is not offered by its harness."
+    );
+    fallback[0]["model"] = json!("claude-sonnet-5-5");
+    let saved = saved_after_set(&home, "roles.builder.fallback", &fallback.to_string(), 4);
+    assert_eq!(saved["roles"]["builder"]["fallback"], fallback);
+    assert_eq!(saved["roles"]["builder"]["model"], "claude-opus-5-5");
+}
+
+#[test]
+fn settings_set_inventory_retries_after_snapshot_read_failure() {
+    let initial = fixture("settings/valid/full.json");
+    let home = home(&initial);
+    let snapshot = home.0.join("docs/agents/models-offered.json");
+    let catalogue = fs::read(&snapshot).unwrap();
+    fs::remove_file(&snapshot).unwrap();
+    let saved = saved_after_set(&home, "telemetry", "true", 4);
+    assert_eq!(saved["accounts"], initial["accounts"]);
+    assert_eq!(
+        refused(&home, "roles.builder.model", "claude-sonnet-5-5"),
+        "Cannot read an offered models snapshot."
+    );
+    fs::write(snapshot, catalogue).unwrap();
+    let saved = saved_after_set(&home, "roles.builder.model", "claude-sonnet-5-5", 5);
+    assert_eq!(saved["roles"]["builder"]["model"], "claude-sonnet-5-5");
+    assert_eq!(saved["telemetry"], true);
+    assert_eq!(saved["history"][3]["roles"], initial["roles"]);
+}
+
+#[test]
+fn settings_set_inventory_ignores_unchanged_account_with_unlisted_harness() {
+    let initial = fixture("settings/valid/full.json");
+    let home = home(&initial);
+    let mut snapshot = fixture("models/list/models-offered.json");
+    snapshot["harnesses"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["provider"] != "codex");
+    fs::write(
+        home.0.join("docs/agents/models-offered.json"),
+        snapshot.to_string(),
+    )
+    .unwrap();
+    let saved = saved_after_set(&home, "accounts.family.reserved", "false", 4);
+    assert_eq!(saved["accounts"]["family"]["reserved"], false);
+    assert_eq!(
+        saved["accounts"]["codex-work"],
+        initial["accounts"]["codex-work"]
+    );
+    assert_eq!(saved["roles"]["reviewer"], initial["roles"]["reviewer"]);
+}
+
+#[test]
+fn settings_set_inventory_ignores_unchanged_uninstalled_driver() {
+    let home = home(&fixture("settings/valid/full.json"));
+    fs::remove_dir_all(home.0.join("drivers/cloudroom")).unwrap();
+    let saved = saved_after_set(&home, "telemetry", "true", 4);
+    assert_eq!(saved["drivers"]["cloudroom"], false);
+    assert_eq!(
+        refused(&home, "drivers.cloudroom", "true"),
+        "A settings driver is not installed."
+    );
+}
+
 #[test]
 fn settings_set_serializes_updates_and_retries_after_a_failed_read() {
     let home = home(&fixture("settings/valid/new-file-nothing-signed-in.json"));
