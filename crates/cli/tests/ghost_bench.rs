@@ -405,6 +405,119 @@ fn sent_bench_reads_skill_json_from_openwiz_ghost_home() {
     let _ = fs::remove_dir_all(&home);
 }
 
+fn shown_event(id: &str) -> Value {
+    json!({
+        "schema": "openwiz.ghost.v1", "kind": "event", "at": "2026-11-24T12:00:00Z",
+        "suggestion_id": id, "session_id": "thr_syn_real", "surface": "cli",
+        "outcome": "shown", "tier": "recall", "confidence": 0.5, "latency_ms": 4.0,
+        "chars_accepted": 0
+    })
+}
+
+fn write_sent(path: &Path, text: &str) {
+    let pack = context_pack().canonicalize().unwrap();
+    let pack = serde_json::to_string(&pack.to_string_lossy()).unwrap();
+    let body = format!(
+        "{{\"schema\":\"openwiz.ghost.v1\",\"kind\":\"replay_fixtures\",\"context_fixture\":{pack},\"messages\":[{{\"id\":\"msg_syn_1\",\"surface\":\"cli\",\"session_id\":\"thr_syn_1\",\"text\":\"{text}\"}}]}}\n"
+    );
+    fs::write(path, body).unwrap();
+}
+
+fn bench_twice_leaves_the_log(name: &str, source: &str) {
+    let state = temp_state(name);
+    log::set_logging(&state, true).unwrap();
+    assert!(log::append_event(&state, &shown_event("sug_syn_real")).unwrap());
+    let before = fs::read_to_string(log::events_path(&state)).unwrap();
+    let sent = state.join("sent.json");
+    write_sent(&sent, "J1 all recs");
+    let env = |name: &str| (name == "OPENWIZ_STATE_DIR").then(|| state.clone().into_os_string());
+    let mut args = vec!["--source", source];
+    if source == "sent" {
+        args.extend(["--replay", sent.to_str().unwrap()]);
+    }
+    for run in 1..=2 {
+        let (code, stdout, stderr) = run_bench(&args, &env);
+        assert_eq!(code, 0, "run {run}: {stderr}");
+        let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(report["source"], source);
+        assert_eq!(
+            fs::read_to_string(log::events_path(&state)).unwrap(),
+            before,
+            "run {run} of bench --source {source} changed the opt-in log"
+        );
+    }
+    let (code, stdout, stderr) = run_bench(&["--source", "log"], &env);
+    assert_eq!(code, 0, "{stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["messages"], 1);
+    assert_eq!(report["overall"]["shown"], 1);
+    let _ = fs::remove_dir_all(&state);
+}
+
+#[test]
+fn fixtures_bench_never_writes_the_opt_in_log() {
+    bench_twice_leaves_the_log("keep-fixtures", "fixtures");
+}
+
+#[test]
+fn sent_bench_never_writes_the_opt_in_log() {
+    bench_twice_leaves_the_log("keep-sent", "sent");
+}
+
+#[test]
+fn default_fixtures_are_bundled_not_read_from_the_build_checkout() {
+    let source = include_str!("../src/ghost/bench.rs");
+    assert!(
+        !source.contains("CARGO_MANIFEST_DIR"),
+        "bench.rs reads its default fixtures from the build checkout"
+    );
+    let (code, stdout, stderr) = run_bench(&[], &env_empty);
+    assert_eq!(code, 0, "{stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["source"], "fixtures");
+    assert_eq!(report["messages"], baseline()["recorded"]["messages"]);
+    assert_eq!(report["overall"]["shown"], baseline()["recorded"]["shown"]);
+}
+
+#[test]
+fn escaped_surrogate_pairs_are_valid_json_text() {
+    let cases = [
+        (r#"{"text":"ship it \ud83d\ude80"}"#, false),
+        (r#"{"\ud83d\ude80":1,"plain":2}"#, false),
+        (r#"{"\ud83d\ude80":1,"🚀":2}"#, true),
+        (r#"{"text":"\ud83d"}"#, true),
+        (r#"{"text":"\ude80"}"#, true),
+        (r#"{"text":"\ud83d\u0041"}"#, true),
+        (r#"{"text":"\ud83dx"}"#, true),
+        (r#"{"text":"\ude80\ud83d"}"#, true),
+    ];
+    for (text, refused) in cases {
+        assert_eq!(log::json_has_duplicate_keys(text), refused, "{text}");
+    }
+}
+
+#[test]
+fn sent_bench_accepts_an_escaped_emoji_in_messages_and_skill() {
+    let home = temp_state("emoji");
+    let replay = home.join("replay.json");
+    write_sent(&replay, r"ship it \ud83d\ude80 now");
+    fs::write(
+        home.join("skill.json"),
+        "{\"phrases\":[\"ship it \\ud83d\\ude80 now\"],\"codes\":[],\"tone\":\"short\",\"never_suggest\":[]}\n",
+    )
+    .unwrap();
+    let args = ["--source", "sent", "--replay", replay.to_str().unwrap()];
+    let (code, _out, stderr) = run_bench(&args, &env_empty);
+    assert_eq!(code, 0, "no skill file: {stderr}");
+    let env = |name: &str| (name == "OPENWIZ_GHOST_HOME").then(|| home.clone().into_os_string());
+    let (code, stdout, stderr) = run_bench(&args, &env);
+    assert_eq!(code, 0, "with the skill file: {stderr}");
+    let report: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(report["messages"], 1);
+    assert_eq!(report["overall"]["accepted"], 1);
+    let _ = fs::remove_dir_all(&home);
+}
+
 fn run_bench(args: &[&str], env: &dyn Fn(&str) -> Option<OsString>) -> (i32, String, String) {
     let os: Vec<OsString> = args.iter().map(OsString::from).collect();
     let mut out = Vec::new();
