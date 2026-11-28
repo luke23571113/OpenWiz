@@ -648,6 +648,10 @@ class Boat(unittest.TestCase):
                                                    % out['run']), err)
         self.assertEqual((self.sandboxes(), len(self.logged())), ({sid: 'stopped'}, 1))
         self.assertLessEqual(set(self.live_descendants_of_this_test()), before, 'the wake left a process running')
+        self.assertIn('start a new run', err['next'])
+        code, err = self.driver('wake', out)
+        self.assertEqual((code, self.sandboxes(), len(self.logged())), (1, {sid: 'stopped'}, 1), err)
+        self.assertIn('boat does not show that its own auto-stop stopped it', err['error'])
 
     def test_a_resume_that_never_proves_the_box_ready_is_not_prompted(self):
         out, sid = self.started_then_stopped_by_boat()
@@ -737,6 +741,7 @@ class Boat(unittest.TestCase):
             'next': 'wake it again once `boat limits --all` shows a start left this day'})
         self.assertEqual((sorted(self.sandboxes().values()), [t[3] for t in self.logged()].count('woken')),
                          (['running', 'stopped'], 1))
+        self.assertEqual(self.driver('wake', run, FAKE_BOAT_STARTS='day=5'), (0, dict(run, woke=True)))
 
     def files_holding(self, marker):
         found = []
