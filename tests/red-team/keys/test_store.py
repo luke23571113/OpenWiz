@@ -21,6 +21,14 @@ with open(os.path.join(ROOT, 'kernel', 'driver-kit', 'hosts.json'), encoding='ut
 HELPER_KEY = re.compile(r'[A-Za-z0-9._~+/=-]{16,4096}')
 
 
+def refusal(reach, udp):
+    try:
+        reach(udp)
+    except Exception as e:  # any other error means the call got past the guard
+        return type(e).__name__
+    return 'reached'
+
+
 class KeyStore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -86,12 +94,36 @@ class KeyStore(unittest.TestCase):
         with socket.socket() as raw, self.assertRaises(loopback.Offline):
             raw.settimeout(1)
             raw.connect(('192.0.2.1', 9))
-        probe = ('import socket, subprocess\n'
+        for name, reach in (('gethostbyname', lambda _: socket.gethostbyname('example.com')),
+                            ('gethostbyname_ex', lambda _: socket.gethostbyname_ex('example.com')),
+                            ('gethostbyaddr', lambda _: socket.gethostbyaddr('192.0.2.1')),
+                            ('getnameinfo', lambda _: socket.getnameinfo(('192.0.2.1', 9), 0)),
+                            ('sendmsg', lambda udp: udp.sendmsg([b'x'], [], 0, ('192.0.2.1', 9))),
+                            ('bind all', lambda udp: udp.bind(('', 0))),
+                            ('bind 0.0.0.0', lambda udp: udp.bind(('0.0.0.0', 0))),
+                            ('bind remote', lambda udp: udp.bind(('192.0.2.1', 0)))):
+            with self.subTest(name), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                self.assertEqual(refusal(reach, udp), 'Offline')
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.bind(('127.0.0.1', 0))
+            self.assertEqual(udp.getsockname()[0], '127.0.0.1')
+        self.assertEqual(socket.gethostbyname('localhost'), '127.0.0.1')
+        probe = ('import os, socket, subprocess\n'
                  'raw = socket.socket()\n'
                  'raw.settimeout(1)\n'
+                 'udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n'
+                 'def forkpty():\n'
+                 '    if os.forkpty()[0] == 0:\n'
+                 '        os._exit(0)\n'
                  'for f in (lambda: raw.connect(("192.0.2.1", 9)),\n'
                  '          lambda: socket.create_connection(("192.0.2.1", 9), timeout=1),\n'
                  '          lambda: socket.getaddrinfo("example.com", 443),\n'
+                 '          lambda: socket.gethostbyname("example.com"),\n'
+                 '          lambda: socket.gethostbyaddr("192.0.2.1"),\n'
+                 '          lambda: socket.getnameinfo(("192.0.2.1", 9), 0),\n'
+                 '          lambda: udp.sendmsg([b"x"], [], 0, ("192.0.2.1", 9)),\n'
+                 '          lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).bind(("0.0.0.0", 0)),\n'
+                 '          forkpty,\n'
                  '          lambda: subprocess.run(["true"])):\n'
                  '    try:\n'
                  '        f()\n'
@@ -104,7 +136,7 @@ class KeyStore(unittest.TestCase):
                 f.write(probe)
             out = subprocess.run([sys.executable, '-I', loopback.__file__, path], capture_output=True, text=True,
                                  env={'PATH': '/usr/bin:/bin'}, timeout=60)
-        self.assertEqual(out.stdout.split(), ['Offline'] * 4, out.stderr)
+        self.assertEqual(out.stdout.split(), ['Offline'] * 10, out.stderr)
 
     def test_copy_names_no_address_beyond_localhost(self):
         for name in sorted(os.listdir(HERE)):
