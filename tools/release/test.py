@@ -1380,6 +1380,35 @@ class ReleaseRunner(unittest.TestCase):
             finally:
                 globals()["CLI"] = original
 
+    def test_cli_override_does_not_leak_to_parallel_release_checks(self):
+        _release_check_template()
+        stop = threading.Event()
+        errors, leaked = [], []
+
+        def worker():
+            while not stop.is_set():
+                case = ReleaseCheck("test_clean_tree_report_hashes_and_no_publication_or_input_write")
+                try:
+                    case.setUp()
+                    if (case.cli.parent / "override-marker.txt").exists():
+                        leaked.append(str(case.cli.parent))
+                except Exception as exc:
+                    errors.append(f"{type(exc).__name__}: {exc}")
+                finally:
+                    case.doCleanups()
+
+        with ThreadPoolExecutor(3) as pool:
+            futures = [pool.submit(worker) for _ in range(3)]
+            try:
+                for _ in range(15):
+                    self.test_patched_cli_overrides_cached_template_tools()
+            finally:
+                stop.set()
+            for future in futures:
+                future.result()
+        self.assertEqual(errors, [])
+        self.assertEqual(leaked, [])
+
 
 def collect_tests():
     tests = [test for case in (ReleaseCheck, ExportFindings, ReleaseRunner)
