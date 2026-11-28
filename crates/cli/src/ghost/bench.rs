@@ -15,6 +15,8 @@ const CONFIDENCE: f64 = 0.5;
 const BASELINE_LATENCY_MS: f64 = 1.0;
 const SLOW_LATENCY_MS: f64 = 200.0;
 const AT: &str = "2026-11-24T12:00:00Z";
+const BUNDLED_REPLAY: &str = include_str!("../../../../contracts/fixtures/ghost/replay-set.json");
+const BUNDLED_PACK: &str = include_str!("../../../../contracts/fixtures/ghost/context-pack.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,74 +73,45 @@ pub fn fixture_suffix(
     Ok(suggest(&candidates(&pack)?, prefix))
 }
 
-pub fn replay_file(
-    replay_path: &Path,
-    model: FixtureModel,
-    log_state: Option<&Path>,
-) -> Result<Value, String> {
-    let text = fs::read_to_string(replay_path)
-        .map_err(|_| "the replay file could not be read".to_owned())?;
-    if log::json_has_duplicate_keys(&text) {
-        return Err("the replay file is not valid".to_owned());
-    }
-    let value: Value =
-        serde_json::from_str(&text).map_err(|_| "the replay file is not valid".to_owned())?;
-    let (messages, context_name) = parse_replay(&value)?;
-    let context = replay_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(context_name);
-    let pack_text = fs::read_to_string(&context)
-        .map_err(|_| "the context pack could not be read".to_owned())?;
-    if log::json_has_duplicate_keys(&pack_text) {
-        return Err("the context pack is not valid".to_owned());
-    }
-    let pack: Value =
-        serde_json::from_str(&pack_text).map_err(|_| "the context pack is not valid".to_owned())?;
-    replay_loaded(
-        &messages,
-        &pack,
-        None,
-        model,
-        BenchSource::Fixtures,
-        log_state,
-    )
+pub fn replay_file(replay_path: &Path, model: FixtureModel) -> Result<Value, String> {
+    let (messages, pack) = load(replay_path)?;
+    replay_loaded(&messages, &pack, None, model, BenchSource::Fixtures)
+}
+
+pub fn replay_bundled(model: FixtureModel) -> Result<Value, String> {
+    let (messages, _) = parse_replay(&parse_checked(BUNDLED_REPLAY, "replay file")?)?;
+    let pack = parse_checked(BUNDLED_PACK, "context pack")?;
+    replay_loaded(&messages, &pack, None, model, BenchSource::Fixtures)
 }
 
 pub fn replay_sent(
     replay_path: &Path,
     model: FixtureModel,
     skill: Option<&Path>,
-    log_state: Option<&Path>,
 ) -> Result<Value, String> {
+    let (messages, pack) = load(replay_path)?;
+    let loaded = skill.map(read_skill).transpose()?;
+    replay_loaded(&messages, &pack, loaded.as_ref(), model, BenchSource::Sent)
+}
+
+fn load(replay_path: &Path) -> Result<(Vec<Message>, Value), String> {
     let text = fs::read_to_string(replay_path)
         .map_err(|_| "the replay file could not be read".to_owned())?;
-    if log::json_has_duplicate_keys(&text) {
-        return Err("the replay file is not valid".to_owned());
-    }
-    let value: Value =
-        serde_json::from_str(&text).map_err(|_| "the replay file is not valid".to_owned())?;
-    let (messages, context_name) = parse_replay(&value)?;
+    let (messages, context_name) = parse_replay(&parse_checked(&text, "replay file")?)?;
     let context = replay_path
         .parent()
         .unwrap_or(Path::new("."))
         .join(context_name);
     let pack_text = fs::read_to_string(&context)
         .map_err(|_| "the context pack could not be read".to_owned())?;
-    if log::json_has_duplicate_keys(&pack_text) {
-        return Err("the context pack is not valid".to_owned());
+    Ok((messages, parse_checked(&pack_text, "context pack")?))
+}
+
+fn parse_checked(text: &str, what: &str) -> Result<Value, String> {
+    if log::json_has_duplicate_keys(text) {
+        return Err(format!("the {what} is not valid"));
     }
-    let pack: Value =
-        serde_json::from_str(&pack_text).map_err(|_| "the context pack is not valid".to_owned())?;
-    let loaded = skill.map(read_skill).transpose()?;
-    replay_loaded(
-        &messages,
-        &pack,
-        loaded.as_ref(),
-        model,
-        BenchSource::Sent,
-        log_state,
-    )
+    serde_json::from_str(text).map_err(|_| format!("the {what} is not valid"))
 }
 
 pub fn report_log(path: &Path) -> Result<Value, String> {
@@ -182,12 +155,10 @@ pub fn run_with(
     };
     let state = log::state_dir(env).ok();
     let report = match parsed.source {
-        BenchSource::Fixtures => {
-            let path = parsed
-                .replay
-                .unwrap_or_else(|| fixtures_dir(env).join("replay-set.json"));
-            replay_file(&path, model, state.as_deref())
-        }
+        BenchSource::Fixtures => match parsed.replay.or_else(|| fixtures_replay(env)) {
+            Some(path) => replay_file(&path, model),
+            None => replay_bundled(model),
+        },
         BenchSource::Sent => {
             let path = match parsed
                 .replay
@@ -201,7 +172,7 @@ pub fn run_with(
                 Ok(None) => None,
                 Err(message) => return failure(args, 1, "unavailable", &message, out, err),
             };
-            replay_sent(&path, model, skill.as_deref(), state.as_deref())
+            replay_sent(&path, model, skill.as_deref())
         }
         BenchSource::Log => {
             let path = match parsed
@@ -276,13 +247,10 @@ fn parse_args(args: &[OsString]) -> Result<Args, String> {
     })
 }
 
-fn fixtures_dir(env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+fn fixtures_replay(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     env("OPENWIZ_GHOST_FIXTURES")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/fixtures/ghost")
-        })
+        .map(|dir| PathBuf::from(dir).join("replay-set.json"))
 }
 
 struct Message {
@@ -442,7 +410,6 @@ fn replay_loaded(
     skill: Option<&SkillFile>,
     model: FixtureModel,
     source: BenchSource,
-    log_state: Option<&Path>,
 ) -> Result<Value, String> {
     let known = match skill {
         Some(skill) => skill_candidates(skill),
@@ -453,11 +420,6 @@ fn replay_loaded(
     for (index, message) in messages.iter().enumerate() {
         add_count(&mut surface_messages, &message.surface);
         events.extend(replay_message(index + 1, message, &known, model));
-    }
-    if let Some(state) = log_state {
-        for event in &events {
-            log::append_event(state, event)?;
-        }
     }
     report(source, messages.len() as u64, &surface_messages, &events)
 }

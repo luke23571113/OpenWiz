@@ -474,10 +474,18 @@ fn parse_string(bytes: &[u8], i: &mut usize) -> Result<String, ()> {
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     b'u' => {
-                        let hex = bytes.get(*i..*i + 4).ok_or(())?;
-                        *i += 4;
-                        let text = std::str::from_utf8(hex).map_err(|_| ())?;
-                        let code = u32::from_str_radix(text, 16).map_err(|_| ())?;
+                        let mut code = parse_hex4(bytes, i)?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if bytes.get(*i..*i + 2) != Some(b"\\u") {
+                                return Err(());
+                            }
+                            *i += 2;
+                            let low = parse_hex4(bytes, i)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(());
+                            }
+                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                        }
                         out.push(char::from_u32(code).ok_or(())?);
                     }
                     _ => return Err(()),
@@ -500,6 +508,16 @@ fn parse_string(bytes: &[u8], i: &mut usize) -> Result<String, ()> {
         }
     }
     Err(())
+}
+
+fn parse_hex4(bytes: &[u8], i: &mut usize) -> Result<u32, ()> {
+    let hex = bytes.get(*i..*i + 4).ok_or(())?;
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return Err(());
+    }
+    *i += 4;
+    let text = std::str::from_utf8(hex).map_err(|_| ())?;
+    u32::from_str_radix(text, 16).map_err(|_| ())
 }
 
 fn arg_str(arg: &OsString) -> Option<&str> {

@@ -90,7 +90,6 @@ fn bench_report_matches_the_recorded_baseline_and_schema() {
     let report = bench::replay_file(
         &fixtures().join("replay-set.json"),
         bench::FixtureModel::Baseline,
-        None,
     )
     .unwrap();
     let errors = validate("bench_report", &report);
@@ -142,7 +141,6 @@ fn ci_gate_passes_on_the_baseline() {
     let report = bench::replay_file(
         &fixtures().join("replay-set.json"),
         bench::FixtureModel::Baseline,
-        None,
     )
     .unwrap();
     gate::check(&report, &baseline()).unwrap();
@@ -153,7 +151,6 @@ fn ci_gate_fails_the_slow_model_on_p90() {
     let report = bench::replay_file(
         &fixtures().join("replay-set.json"),
         bench::FixtureModel::Slow,
-        None,
     )
     .unwrap();
     near(&report["overall"]["p90_latency_ms"], 200.0);
@@ -167,7 +164,6 @@ fn ci_gate_fails_the_weak_model_on_acceptance_and_characters() {
     let mut report = bench::replay_file(
         &fixtures().join("replay-set.json"),
         bench::FixtureModel::Weak,
-        None,
     )
     .unwrap();
     assert_eq!(report["overall"]["shown"], 0);
@@ -186,12 +182,7 @@ fn logging_is_off_until_the_setting_is_on() {
     assert!(!log::logging_enabled(&state));
     let notes = state.join("notes.txt");
     fs::write(&notes, "keep\n").unwrap();
-    bench::replay_file(
-        &fixtures().join("replay-set.json"),
-        bench::FixtureModel::Baseline,
-        Some(&state),
-    )
-    .unwrap();
+    assert!(!log::append_event(&state, &shown_event("sug_syn_off")).unwrap());
     assert!(
         !log::events_path(&state).exists(),
         "logging off must not create the log"
@@ -207,12 +198,9 @@ fn logging_writes_only_the_local_file() {
     fs::write(&notes, "keep\n").unwrap();
     log::set_logging(&state, true).unwrap();
     assert!(log::logging_enabled(&state));
-    bench::replay_file(
-        &fixtures().join("replay-set.json"),
-        bench::FixtureModel::Baseline,
-        Some(&state),
-    )
-    .unwrap();
+    for id in ["sug_syn_on_1", "sug_syn_on_2"] {
+        assert!(log::append_event(&state, &shown_event(id)).unwrap());
+    }
     assert!(
         log::events_path(&state).is_file(),
         "logging on must write the one local file"
@@ -230,7 +218,7 @@ fn logging_writes_only_the_local_file() {
         .lines()
         .map(str::to_owned)
         .collect();
-    assert!(!lines.is_empty());
+    assert_eq!(lines.len(), 2);
     for line in &lines {
         let event: Value = serde_json::from_str(line).unwrap();
         let errors = validate("event", &event);
@@ -250,13 +238,7 @@ fn logging_writes_only_the_local_file() {
 fn forget_deletes_the_log_and_nothing_else() {
     let state = temp_state("forget");
     log::set_logging(&state, true).unwrap();
-    let event = json!({
-        "schema": "openwiz.ghost.v1", "kind": "event", "at": "2026-11-24T12:00:00Z",
-        "suggestion_id": "sug_syn_1", "session_id": "thr_syn_1", "surface": "cli",
-        "outcome": "shown", "tier": "recall", "confidence": 0.5, "latency_ms": 1.0,
-        "chars_accepted": 0
-    });
-    assert!(log::append_event(&state, &event).unwrap());
+    assert!(log::append_event(&state, &shown_event("sug_syn_1")).unwrap());
     let sibling = state.join("ghost").join("kept.txt");
     fs::write(&sibling, "keep\n").unwrap();
     let outside = state.join("outside.txt");
@@ -279,12 +261,7 @@ fn forget_deletes_the_log_and_nothing_else() {
 fn bench_reads_the_opt_in_log() {
     let state = temp_state("read");
     log::set_logging(&state, true).unwrap();
-    let shown = json!({
-        "schema": "openwiz.ghost.v1", "kind": "event", "at": "2026-11-24T12:00:00Z",
-        "suggestion_id": "sug_syn_9", "session_id": "thr_syn_9", "surface": "cli",
-        "outcome": "shown", "tier": "recall", "confidence": 0.5, "latency_ms": 4.0,
-        "chars_accepted": 0
-    });
+    let shown = shown_event("sug_syn_9");
     let mut accepted = shown.clone();
     accepted["outcome"] = json!("accepted_all");
     accepted["chars_accepted"] = json!(4);
@@ -335,20 +312,12 @@ fn bad_inputs_fail_closed_and_sent_messages_replay() {
         .replace("\"text\"", "\"text\" , \"extra\"");
     let bad = state.join("bad.json");
     fs::write(&bad, text).unwrap();
-    assert!(bench::replay_file(&bad, bench::FixtureModel::Baseline, None).is_err());
+    assert!(bench::replay_file(&bad, bench::FixtureModel::Baseline).is_err());
     let (code, _out, err) = run_bench(&["--source", "nope"], &env_empty);
     assert_eq!(code, 2, "{err}");
     let sent = state.join("sent.json");
-    let pack = context_pack().canonicalize().unwrap();
-    fs::write(
-        &sent,
-        format!(
-            "{{\"schema\":\"openwiz.ghost.v1\",\"kind\":\"replay_fixtures\",\"context_fixture\":{},\"messages\":[{{\"id\":\"msg_syn_1\",\"surface\":\"cli\",\"session_id\":\"thr_syn_1\",\"text\":\"J1 all recs\"}}]}}\n",
-            serde_json::to_string(&pack.to_string_lossy()).unwrap()
-        ),
-    )
-    .unwrap();
-    let report = bench::replay_file(&sent, bench::FixtureModel::Baseline, None).unwrap();
+    write_sent(&sent, "J1 all recs");
+    let report = bench::replay_file(&sent, bench::FixtureModel::Baseline).unwrap();
     assert_eq!(report["messages"], 1);
     assert_eq!(report["overall"]["accepted"], 1);
     near(&report["overall"]["chars_saved_per_message"], 9.0);
@@ -358,16 +327,8 @@ fn bad_inputs_fail_closed_and_sent_messages_replay() {
 #[test]
 fn sent_bench_reads_skill_json_from_openwiz_ghost_home() {
     let home = temp_state("skill-home");
-    let pack = context_pack().canonicalize().unwrap();
     let replay = home.join("replay.json");
-    fs::write(
-        &replay,
-        format!(
-            "{{\"schema\":\"openwiz.ghost.v1\",\"kind\":\"replay_fixtures\",\"context_fixture\":{},\"messages\":[{{\"id\":\"msg_syn_skill\",\"surface\":\"cli\",\"session_id\":\"thr_syn_skill\",\"text\":\"take all recs today\"}}]}}\n",
-            serde_json::to_string(&pack.to_string_lossy()).unwrap()
-        ),
-    )
-    .unwrap();
+    write_sent(&replay, "take all recs today");
     let skill = |never: &str| {
         fs::write(
             home.join("skill.json"),
@@ -477,6 +438,11 @@ fn default_fixtures_are_bundled_not_read_from_the_build_checkout() {
     assert_eq!(report["source"], "fixtures");
     assert_eq!(report["messages"], baseline()["recorded"]["messages"]);
     assert_eq!(report["overall"]["shown"], baseline()["recorded"]["shown"]);
+    let empty = temp_state("no-fixtures");
+    let env =
+        |name: &str| (name == "OPENWIZ_GHOST_FIXTURES").then(|| empty.clone().into_os_string());
+    assert_eq!(run_bench(&[], &env).0, 1, "a set fixtures folder is read");
+    let _ = fs::remove_dir_all(&empty);
 }
 
 #[test]
