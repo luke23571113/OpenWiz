@@ -10,6 +10,7 @@ pub mod loops;
 pub mod models;
 pub mod response;
 pub mod state;
+pub mod usage_args;
 
 use std::collections::HashSet;
 use std::io::Write;
