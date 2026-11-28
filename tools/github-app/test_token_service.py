@@ -21,6 +21,13 @@ SERVICE = HERE / "token-service.py"
 FIXTURES = HERE.parents[1] / "contracts/fixtures/token-service"
 SCHEMA = json.loads((FIXTURES.parents[1] / "token-service.v1.schema.json").read_text())
 sys.dont_write_bytecode = True
+if "test_support" in sys.modules:
+    SUPPORT = sys.modules["test_support"]
+else:
+    _support_spec = importlib.util.spec_from_file_location("test_support", HERE / "test_support.py")
+    SUPPORT = importlib.util.module_from_spec(_support_spec)
+    sys.modules["test_support"] = SUPPORT
+    _support_spec.loader.exec_module(SUPPORT)
 spec = importlib.util.spec_from_file_location("contract_fixtures", FIXTURES / "test_fixtures.py")
 CONTRACT = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(CONTRACT)
@@ -160,8 +167,7 @@ def fake_github(pem, installed):
             self.end_headers()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    thread = SUPPORT.start_server(server)
     try:
         yield f"http://127.0.0.1:{server.server_port}", calls, behavior
     finally:
@@ -186,10 +192,9 @@ class ServiceFixture(unittest.TestCase):
         for path in (self.state, self.state / "service"):
             path.chmod(0o700)
         self.key = self.app / "private-key.pem"
-        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
-                        "-out", str(self.key)], check=True, capture_output=True)
+        self.pem = SUPPORT.rsa_pem(2048)
+        self.key.write_bytes(self.pem)
         self.key.chmod(0o600)
-        self.pem = self.key.read_bytes()
         (self.app / "app.json").write_text('{"app_id":1001}')
         (self.app / "app.json").chmod(0o600)
         self.log = self.state / "service/token-service/mint-log.jsonl"
@@ -373,7 +378,8 @@ class SealingTests(ServiceFixture):
         keys = {"missing": None, "empty": "", "not text": 7, "malformed": "not a key", "a private key": ASKER.private.decode(),
                 "cut short": ASKER.key[:-40], "junk after": ASKER.key + "x", "a second key": ASKER.key * 2, "a blank line after": ASKER.key + "\n",
                 "CRLF": ASKER.key.replace("\n", "\r\n"),
-                "broken base64": ASKER.key.replace("A", "!"), "2048": rsa("-pkeyopt", "rsa_keygen_bits:2048"),
+                "broken base64": ASKER.key.replace("A", "!"),
+                "2048": openssl("pkey", "-pubout", data=SUPPORT.rsa_pem(2048)).decode(),
                 "4096": CONTRACT.public_key(4096), "3071": CONTRACT.public_key(3072).replace("/", "B", 1),
                 "exponent 1": CONTRACT.public_key(exponent=1),
                 "exponent 3": rsa("-pkeyopt", "rsa_keygen_bits:3072", "-pkeyopt", "rsa_keygen_pubexp:3"),
@@ -492,4 +498,12 @@ class RunbookTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    SUPPORT.rsa_pem(2048)
+    SUPPORT.run_main(
+        sys.modules[__name__],
+        heavy=(
+            "test_a_bad_answer_key_is_a_usage_refusal_and_mints_nothing",
+            "test_every_request_fixture_gets_its_answer_exit_and_log_line",
+            "test_every_message_the_schema_refuses_is_a_usage_refusal_with_no_github_call",
+        ),
+    )

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 from pathlib import Path
+from shutil import copyfile
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -10,8 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 
 class UsageCheck(TestCase):
-    def check(self, mode, line, status, timeout="3", child=False):
-        script = HERE / "usage_check.py"
+    def check(self, mode, line, status, timeout="3", child=False, script=HERE / "usage_check.py"):
         self.assertTrue(script.is_file(), "usage_check.py is missing")
         with TemporaryDirectory() as folder:
             child_pid = Path(folder) / "child"
@@ -38,6 +38,32 @@ class UsageCheck(TestCase):
 
     def test_valid_response(self):
         self.check("good", "usage: pass", 0)
+
+    def test_schema_read_failure_allows_retry(self):
+        source = HERE.parent.parent / "contracts"
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            kit = root / "kernel" / "driver-kit"
+            kit.mkdir(parents=True)
+            script = kit / "usage_check.py"
+            copyfile(HERE / script.name, script)
+            (kit / "kit.py").symlink_to(HERE / "kit.py")
+            (kit.parent / "records-kit").symlink_to(HERE.parent / "records-kit", target_is_directory=True)
+            contracts = root / "contracts"
+            contracts.mkdir()
+            (contracts / "fixtures").symlink_to(source / "fixtures", target_is_directory=True)
+            schema = contracts / "usage.v1.schema.json"
+            original = (source / schema.name).read_bytes()
+            saved = schema.with_suffix(".saved")
+            saved.write_bytes(original)
+
+            self.check("good", "usage: fail could not complete usage check", 1, script=script)
+            self.assertFalse(schema.exists())
+            self.assertEqual(saved.read_bytes(), original)
+
+            saved.rename(schema)
+            self.check("good", "usage: pass", 0, script=script)
+            self.assertEqual(schema.read_bytes(), original)
 
     def test_no_usage(self):
         self.check("none", "usage: none", 0)

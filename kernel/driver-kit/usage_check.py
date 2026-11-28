@@ -52,7 +52,7 @@ def process_issue():
             if fields[0] in "ZX" or int(fields[1]) != parent:
                 continue
             seen.add(pid)
-            env, _ = kit.Kit.details(pid, tries=1, since=since)
+            env, _ = kit.Kit.details(pid, since=since)
             descendants = list(children(pid))
             if kit.Kit.running(pid, since):
                 pending.extend((child, pid) for child in descendants)
