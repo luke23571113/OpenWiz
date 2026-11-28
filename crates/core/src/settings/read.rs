@@ -149,7 +149,7 @@ pub fn read<'de, D: Deserializer<'de>>(input: D) -> Result<(), &'static str> {
 fn check_snapshot(doc: &Snapshot) -> Result<(), &'static str> {
     if doc.version == 0
         || !utc(&doc.changed_at)
-        || doc.updates != "ask"
+        || !matches!(doc.updates.as_str(), "ask" | "auto-patches")
         || !matches!(
             doc.changed_by.as_str(),
             "settings tab" | "Wiz chat" | "fill"
