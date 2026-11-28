@@ -1,0 +1,17 @@
+{
+  "offers": {
+    "patch": {
+      "selected": "0.2.9",
+      "verification": "verified",
+      "release": {"schema": "openwiz.hot-update.v1", "record": "release-record", "latest": "0.2.10", "pulled": []}
+    }
+  },
+  "cases": [
+    {
+      "id": "patch-default-no",
+      "offer": "patch",
+      "updates": null,
+      "expected": {"decision": "await-confirmation", "selected": "0.2.9", "may_change_selection": false, "may_restart": false}
+    }
+  ]
+}
