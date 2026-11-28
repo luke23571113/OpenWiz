@@ -11,6 +11,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # External: Ubuntu 24.04 requires a profile to grant unprivileged user namespaces.
+      # https://discourse.ubuntu.com/t/ubuntu-24-04-lts-noble-numbat-release-notes/39890
+      - name: Allow unshare to create the offline sandbox
+        run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile openwiz-docs-unshare /usr/bin/unshare flags=(unconfined) {
+            userns,
+          }
+          PROFILE
       - name: Verify a broken example is rejected
         run: |
           probe=$(mktemp --suffix=.md)
