@@ -38,7 +38,7 @@ exit "${TOOL_EXIT:-0}"
 """
 
 
-class Helper(unittest.TestCase):
+class Base(unittest.TestCase):
     helper = HOSTKEY
 
     def setUp(self):
@@ -92,6 +92,8 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.host.requests, [], 'a refused request reached the host')
         return out
 
+
+class Helper(Base):
     def test_a_good_request_reaches_the_registered_host_with_the_key_only_in_its_header(self):
         code, out = self.run_helper(GOOD)
         self.assertEqual((code, out), (0, {'status': 200, 'body': {}}))
@@ -408,7 +410,7 @@ SYN = {'host': 'synhost', 'method': 'POST', 'path': '/v1/runs', 'body': {'prompt
 UNKNOWN = 'host is not in kernel/driver-kit/hosts.json'
 
 
-class Installed(Helper):
+class Installed(Base):
     def setUp(self):
         super().setUp()
         self.root = os.path.join(self.folder, 'root')
