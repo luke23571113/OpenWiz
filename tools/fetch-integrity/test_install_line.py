@@ -3,6 +3,7 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -28,6 +29,11 @@ MARK_RUN = b'#!/bin/sh\nprintf "ran\\n" > run-marker\n'
 
 
 class InstallLineIntegrity(Bundles):
+    def setUp(self):
+        super().setUp()
+        self.base = self.base.resolve()
+        self.root = self.base / 'installed'
+
     def release(self, version=VERSION, source='2' * 40, program=MARK_RUN):
         archive_name = f'openwiz-{version}-{TARGET}.tar.gz'
         manifest_name = f'openwiz-{version}-{TARGET}.manifest.json'
@@ -44,7 +50,9 @@ class InstallLineIntegrity(Bundles):
 
     def command(self, *args, fetch=None):
         out = io.StringIO()
-        with patch.object(entry.pull, 'fetch_bytes', side_effect=AssertionError('live fetch attempted')):
+        deny_live_fetch = patch.object(entry.pull, 'fetch_bytes',
+                                      side_effect=AssertionError('live fetch attempted'))
+        with patch.dict(os.environ, {'HOME': str(self.base)}), deny_live_fetch:
             code = entry.main(list(args), fetch=fetch, stdout=out)
         return code, json.loads(out.getvalue())
 
