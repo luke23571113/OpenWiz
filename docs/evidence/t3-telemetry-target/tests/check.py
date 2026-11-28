@@ -2,7 +2,7 @@ from pathlib import Path
 from struct import unpack
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 EXPECTED_CASES = {
     "New file": ("Off", "0"),
