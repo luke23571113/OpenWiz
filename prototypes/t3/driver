@@ -1,5 +1,4 @@
 #!/usr/bin/env -S python3 -I
-"""Disposable OpenWiz v1 lifecycle driver for the pinned repository fixture."""
 import json
 from pathlib import Path
 import re
@@ -11,7 +10,6 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import fixture
 
-# Read the kit's public patterns without inspecting the caller's environment.
 sys.path.insert(0, str(HERE.parents[1] / "kernel" / "live-rig"))
 import rig
 
@@ -55,7 +53,6 @@ def request(command):
 
 
 def transport(cwd, words, prompt=""):
-    # The only program this driver starts is the repository's fake transport.
     try:
         result = subprocess.run(
             [sys.executable, "-I", str(HERE / "fixture.py"), *words],
@@ -139,7 +136,6 @@ def wake(root, runs, run, record):
     thread = record["thread"]
     if not synthetic_id(thread, "thr_syn-"):
         raise ValueError("invalid fixture thread")
-    # Fence retries before dispatch. An unverified send can still have queued work.
     record["state"] = "waking"
     fixture.save(root / "runs.json", runs)
     receipt = transport(
@@ -160,7 +156,6 @@ def stop(root, runs, run, record):
     if not synthetic_id(thread, "thr_syn-"):
         raise Refused("the fixture thread for this run is unverified", INSPECT)
 
-    # Fence additional wakes even when termination is incomplete.
     record["state"] = "stopping"
     fixture.save(root / "runs.json", runs)
     receipt = transport(root, ["terminate-fixture", thread])

@@ -1,4 +1,3 @@
-"""Pinned fake T3 transport. All its work and ticket notes are local JSON."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -94,10 +93,19 @@ def update_note(state, thread):
     state["notes"][str(note_id)] = {"id": note_id, "author": AUTHOR, "updated_at": now, "body": body}
 
 
-def tracker(root, ticket, state):
+def tracker(root, ticket, state, *, preserve=False):
     comments = [state["notes"][str(thread["note"])] for thread in state["threads"].values()
                 if thread["ticket"] == ticket]
-    save(root / f"tracker-{ticket}.json", {"record_authors": [AUTHOR], "comments": comments})
+    path = root / f"tracker-{ticket}.json"
+    expected = {"record_authors": [AUTHOR], "comments": comments}
+    if preserve:
+        missing = object()
+        current = load(path, missing)
+        if current == expected:
+            return
+        if current is not missing:
+            raise ValueError("tracker does not match fixture notes")
+    save(path, expected)
 
 
 def start(root, state, args, message):
@@ -122,7 +130,6 @@ def start(root, state, args, message):
 
 
 def advance(state, thread):
-    """Simulate the active turn finishing and its queued successor taking over."""
     if thread["stopped"]:
         raise ValueError("fixture run has stopped")
     if not thread["queue"]:
@@ -194,7 +201,6 @@ def main(words):
                 reply = send(state, thread, args, message, os.environ.get("OPENWIZ_T3_FIXTURE_AUTO_ADVANCE") == "1")
                 operation = "send"
         else:
-            # These are fixture controls, outside the modeled CLI.
             operation, target = words
             if operation == "init-tracker":
                 tracker(root, int(target), state)
@@ -210,7 +216,7 @@ def main(words):
                 raise ValueError("unknown fixture operation")
 
         save(root / "host.json", state)
-        tracker(root, thread["ticket"], state)
+        tracker(root, thread["ticket"], state, preserve=operation == "terminate-fixture")
         if operation == "start" and fault == "start-partial":
             reply["runId"] = None
         if operation == "start" and fault == "start-failed":

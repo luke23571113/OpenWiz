@@ -17,6 +17,8 @@ The fixture maps `example/site` to project `prj_syn-openwiz` with a checkout und
 
 The driver serializes lifecycle requests in each disposable directory. Before dispatch, it records attempts that could have side effects. An ambiguous start fences that ticket, and an ambiguous send fences further wakes while stop stays available for a known thread. Each acknowledged wake sends one message to the original thread. V1 carries no caller request ID, so an unresolved send requires inspection before another wake. It leaves an unresolved start for inspection in the disposable state.
 
+Stop applies the fixture cleanup before checking the tracker. If the tracker cannot be read or does not match the fixture notes, stop reports an unverified result and leaves wakes fenced. After the original tracker is restored, retrying stop verifies cleanup and preserves the tracker in place. This exercises the repeat-stop behavior in [driver v1 D6](../../kernel/driver.v1.md#1-commands).
+
 ## Reproduce the local checks
 
 Run these commands from the repository root.
