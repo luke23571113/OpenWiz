@@ -85,7 +85,7 @@ def rewrite_to_agent(line, work, launch):
     params = msg.get('params')
     if msg.get('method') in ('session/new', 'session/load', 'session/resume') and isinstance(params, dict):
         cwd = params.get('cwd')
-        if isinstance(cwd, str) and os.path.normpath(cwd) == launch:
+        if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.realpath(cwd) == os.path.realpath(launch):
             params['cwd'] = work
             return (json.dumps(msg, separators=(',', ':')) + '\n').encode('utf-8')
     return line
@@ -102,14 +102,13 @@ def rewrite_to_client(line, work, launch):
     if not isinstance(params, dict):
         return line, None
     if method in ('fs/read_text_file', 'fs/write_text_file') and isinstance(params.get('path'), str):
-        norm = os.path.normpath(params['path'])
-        real_work = os.path.join(launch, 'work')
-        if norm == work or norm.startswith(work + os.sep):
-            rel = os.path.relpath(norm, work)
-            params['path'] = real_work if rel == '.' else os.path.join(real_work, rel)
+        path, real_launch = params['path'], os.path.realpath(launch)
+        real_work = os.path.join(real_launch, 'work')
+        target = os.path.realpath(path) if os.path.isabs(path) else None
+        if target == real_work or (target or '').startswith(real_work + os.sep):
+            params['path'] = target
             return (json.dumps(msg, separators=(',', ':')) + '\n').encode('utf-8'), None
-        if (norm == launch or norm.startswith(launch + os.sep)) and not (
-                norm == real_work or norm.startswith(real_work + os.sep)):
+        if target is None or target == real_launch or target.startswith(real_launch + os.sep):
             if 'id' in msg:
                 err = {'jsonrpc': '2.0', 'id': msg['id'],
                        'error': {'code': -32602, 'message': 'path is outside the work folder'}}
@@ -117,7 +116,8 @@ def rewrite_to_client(line, work, launch):
             return None, None
     elif method == 'terminal/create':
         cwd = params.get('cwd')
-        if cwd in (None, '') or (isinstance(cwd, str) and os.path.normpath(cwd) == launch):
+        if cwd in (None, '') or (isinstance(cwd, str) and
+                                 os.path.realpath(os.path.join(launch, cwd)) == os.path.realpath(launch)):
             params['cwd'] = work
             return (json.dumps(msg, separators=(',', ':')) + '\n').encode('utf-8'), None
     return line, None

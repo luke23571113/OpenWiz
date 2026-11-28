@@ -193,13 +193,14 @@ class AcpxProjectConfig(unittest.TestCase):
         by_id = {m['id']: m for m in messages if 'method' in m}
         for mid in (10, 11):
             rewritten = by_id[mid]['params']['path']
-            self.assertTrue(rewritten.startswith(os.path.abspath(launch) + os.sep), rewritten)
+            self.assertTrue(rewritten.startswith(os.path.realpath(launch) + os.sep), rewritten)
             self.assertEqual(os.path.realpath(rewritten), os.path.realpath(os.path.join(work, 'note.txt')))
-        self.assertFalse(by_id[12]['params']['path'].startswith(os.path.abspath(launch) + os.sep))
         self.assertEqual(by_id[13]['params']['cwd'], work)
+        # work/<run>/.. is the launch folder on disk (work/<run> is a symlink into it), so 12 is refused too.
+        self.assertNotIn(12, by_id)
         self.assertNotIn(14, by_id)
-        self.assertEqual([r['id'] for r in recorded['replies']], [14])
-        self.assertIn('error', recorded['replies'][0])
+        self.assertEqual([r['id'] for r in recorded['replies']], [12, 14])
+        self.assertTrue(all('error' in r for r in recorded['replies']), recorded['replies'])
 
 
 class LaunchFolderGuard(unittest.TestCase):
