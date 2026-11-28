@@ -54,6 +54,7 @@ class PathPlanTests(unittest.TestCase):
             ("tools/install/tests/init/test_init.py", True, [2], ["installer"]),
             ("tools/install/cloudroom/test_cloudroom.py", False, [1, 2], ["helpers", "installer"]),
             ("tools/wizskills/test_install.py", False, [2], ["release-package", "wizskills"]),
+            ("kernel/driver-kit/test_kit.py", False, [2, 3, 4], ["driver-tests", "kernel-kits", "live-rig"]),
         )
         for path, rust, parts, suites in cases:
             with self.subTest(path=path):
