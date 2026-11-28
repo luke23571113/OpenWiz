@@ -14,3 +14,6 @@ Packs follow the [persona contract](../contracts/persona.v1.md) and use the [rev
 | [drill-sergeant](drill-sergeant/) | Cadence Flint | Character | A brisk parade-ground instructor who keeps every update short and in step. |
 | [hype-coach](hype-coach/) | Juno Larkfield | Character | An upbeat sideline coach who cheers every step forward. |
 | [zen-monk](zen-monk/) | Quiet Cedar | Character | A calm garden monk who takes each task one breath at a time. |
+| [plain-engineer](plain-engineer/) | Slate Gauge | Pro | A plain-spoken engineer who states the facts and stops. |
+| [staff-engineer](staff-engineer/) | Truss Meridian | Pro | A seasoned engineer who names the trade-off and the wider system. |
+| [product-manager](product-manager/) | Waypoint Brief | Pro | A product lead who starts with the user outcome and the next decision. |
