@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ctypes
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -642,6 +643,78 @@ class Sprites(unittest.TestCase):
             text = f.read()
         self.assertNotIn('is never destroyed', text)
         self.assertIn('no id-scoped delete', text)
+
+
+class SkillInstall(unittest.TestCase):
+    """The driver's own install script, run offline by the driver's `install` through a `sprite` that runs it here,
+    against a synthetic WizSkills (fixtures/wizskills): no real Sprite and no network."""
+    FIXTURE = os.path.join(HERE, 'fixtures', 'wizskills')
+    LINE = 'fetch integrity refused: Sprites skill install: install.sh'
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        tools = os.path.join(self.folder, 'tools')
+        os.mkdir(tools)
+        for name in ('sh', 'mktemp', 'rm', 'readlink', 'ln', 'mkdir', 'dirname', 'cat', 'chmod', 'cut'):
+            os.symlink(shutil.which(name), os.path.join(tools, name))
+        cli = os.path.join(self.folder, 'cli')
+        os.mkdir(cli)
+        with open(os.path.join(cli, 'sprite'), 'w') as f:  # `sprite exec ... -- sh -s`: runs the command here
+            f.write('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift\nPATH="$REMOTE_PATH" exec "$@"\n')
+        os.chmod(os.path.join(cli, 'sprite'), 0o755)
+        with open(os.path.join(HERE, '..', '..', 'wizskills.lock')) as f:
+            self.lock = json.load(f)
+        self.home = os.path.join(self.folder, 'home')
+        os.mkdir(self.home)
+        self.marker = os.path.join(self.home, '.synthetic-installer-ran')
+        self.env = {'PATH': cli, 'REMOTE_PATH': os.path.join(self.FIXTURE, 'bin') + os.pathsep + tools,
+                    'HOME': self.home, 'WIZ_TAG_COMMIT': self.lock['commit'], 'WIZ_COMMIT_TREE': self.lock['tree'],
+                    'WIZ_INSTALLED_COMMIT': self.lock['commit'], 'WIZ_INSTALLED_TREE': self.lock['tree']}
+
+    def install(self, **env):
+        spec = importlib.util.spec_from_loader('sprites_driver', importlib.machinery.SourceFileLoader(
+            'sprites_driver', DRIVER))
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env, **env)
+        try:
+            driver.install('openwiz-sp-0123456789ab', ORG, self.lock, REQUEST, 'sp-0123456789ab', GATEWAYS)
+        except driver.Refused as refused:
+            return refused
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+    # catches: an install script that never runs the pinned installer, so the "ran" proof below proves nothing
+    def test_the_verified_tree_runs_the_synthetic_installer(self):
+        self.assertIsNone(self.install())
+        self.assertTrue(os.path.exists(self.marker), 'the synthetic installer did not run')
+        self.assertTrue(os.path.islink(os.path.join(self.home, '.claude', 'skills', 'build-ticket')))
+
+    # catches: a tag that moved to another commit still reaching the fetched installer
+    def test_a_tag_on_another_commit_is_refused_before_the_installer_runs(self):
+        refused = self.install(WIZ_TAG_COMMIT='1' * 40)
+        self.assertEqual(refused and refused.args[0], self.LINE)
+        self.assertFalse(os.path.exists(self.marker), 'the installer ran before the commit was checked')
+
+    # catches: a pinned commit whose tree was swapped still reaching the fetched installer
+    def test_a_commit_with_another_tree_is_refused_before_the_installer_runs(self):
+        refused = self.install(WIZ_COMMIT_TREE='2' * 40)
+        self.assertEqual(refused and refused.args[0], self.LINE)
+        self.assertFalse(os.path.exists(self.marker), 'the installer ran before the tree was checked')
+
+    # catches: a check that runs only after the installer has run, which the marker shows
+    def test_an_installed_checkout_that_is_not_the_pin_is_refused_after_the_installer_ran(self):
+        for key in ('WIZ_INSTALLED_COMMIT', 'WIZ_INSTALLED_TREE'):
+            with self.subTest(key=key):
+                os.path.exists(self.marker) and os.remove(self.marker)
+                refused = self.install(**{key: '3' * 40})
+                self.assertEqual(refused and refused.args[0], self.LINE)
+                self.assertTrue(os.path.exists(self.marker))
+        self.assertNotIn('3' * 40, ' '.join(map(str, refused.args)))
 
 
 class Push(unittest.TestCase):
