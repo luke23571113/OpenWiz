@@ -26,6 +26,26 @@ spec = importlib.util.spec_from_file_location('driver_fetch', HERE / 'fetch.py')
 fetch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fetch)
 
+
+class ReadmeTests(unittest.TestCase):
+    def test_unsafe_confirmation_fields_are_refused(self):
+        controls = [chr(code) for code in (*range(32), *range(127, 160)) if code != 10]
+        template = 'Driver: synthetic-host\nLogin: {}\nAbilities: {}\n'
+        for field in ('Login', 'Abilities'):
+            for character in controls:
+                with self.subTest(field=field, code=ord(character)):
+                    value = 'text' + character + 'more'
+                    login, abilities = (value, 'start') if field == 'Login' else ('local', value)
+                    self.assertIsNone(fetch.readme_of(template.format(login, abilities).encode(), 'synthetic-host'))
+        for login in ('', '   '):
+            with self.subTest(login=login):
+                self.assertIsNone(fetch.readme_of(template.format(login, 'start').encode(), 'synthetic-host'))
+
+    def test_plain_utf8_readme_accepts_crlf(self):
+        readme = 'Driver: synthetic-host\r\nLogin: Café\r\nAbilities: start, stop\r\n'.encode()
+        self.assertEqual(fetch.readme_of(readme, 'synthetic-host'), ('Café', ['start', 'stop'], 'start, stop'))
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -190,7 +210,7 @@ class FetchTests(unittest.TestCase):
     def package(self, case='good'):
         return json.loads((FIXTURES / case / 'package.json').read_text())
 
-    def release(self, name, version, commit):
+    def release(self, name, version, commit, readme=None):
         folder = Path(self.tmp.name) / (name + '-' + version)
         folder.mkdir()
         manifest = json.loads((FIXTURES / 'good' / 'manifest.json').read_text())
@@ -200,6 +220,8 @@ class FetchTests(unittest.TestCase):
                 for entry in manifest['files']:
                     member = fixture.getmember(entry['path'])
                     data = fixture.extractfile(member).read().replace(b'synthetic-host', name.encode())
+                    if member.name == 'README.md' and readme is not None:
+                        data = readme
                     entry['sha256'] = sha(data)
                     member.size = len(data)
                     archive.addfile(member, BytesIO(data))
@@ -281,6 +303,24 @@ class FetchTests(unittest.TestCase):
         self.assert_refused(self.add(answer='yes'), 'has not passed the kit')
         self.assertEqual(self.add(answer='install-unverified')[0], 0)
         self.assertEqual(len(self.calls), 1)
+
+    def test_invalid_readme_is_refused_before_add_or_update(self):
+        readme = b'Driver: synthetic-host\nLogin: local\x7f\nAbilities: start, wake, stop\n'
+        package, folder = self.release('synthetic-host', '1.3.0', 'd' * 40, readme=readme)
+        self.publish(package, folder, status='listed')
+        with self.subTest(command='add'):
+            self.assertEqual(self.assert_refused(self.add(), 'README'), '')
+            self.assertEqual(self.calls, [])
+            self.assertEqual(list(self.root.iterdir()), [])
+        self.publish(self.package(), FIXTURES / 'good')
+        self.assert_ok(self.add(answer='yes'))
+        driver = self.root / 'drivers/synthetic-host/driver'
+        original = driver.read_bytes(), (driver.parent / 'approval.json').read_bytes()
+        self.publish(package, folder, status='listed')
+        with self.subTest(command='update'):
+            self.assertEqual(self.assert_refused(self.update(), 'README'), '')
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual((driver.read_bytes(), (driver.parent / 'approval.json').read_bytes()), original)
 
     def test_update_moves_the_same_publisher_and_asks_otherwise(self):
         self.publish(self.package(), FIXTURES / 'good')
