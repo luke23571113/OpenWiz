@@ -202,8 +202,9 @@ fn settings_set_serializes_updates_and_retries_after_a_failed_read() {
     let mut b = command(&home, &["channels.slack", "true", "--by", "settings tab"])
         .spawn()
         .unwrap();
-    assert!(a.wait().unwrap().success());
-    assert!(b.wait().unwrap().success());
+    let first = a.wait().unwrap();
+    let second = b.wait().unwrap();
+    assert!(first.success() && second.success());
     let before = fs::read(file(&home)).unwrap();
     let combined: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(combined["telemetry"], true);

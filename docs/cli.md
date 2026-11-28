@@ -25,3 +25,19 @@ The command exits 3 with a missing-file answer when no settings file
 exists, 1 on a failed read or invalid file, and 2 for invalid arguments
 or a path that selects no value. See the
 [settings command contract](../contracts/settings-cli.v1.md) for JSON answers.
+
+## `openwiz settings set`
+
+From the home checkout, run
+`openwiz settings set <path> <value> --by <settings tab|Wiz chat> [--json]`
+on the owner's request. Pass the source as one argument, for example
+`openwiz settings set telemetry false --by 'Wiz chat' --json`.
+The value is one argument and keeps its JSON type when it is valid JSON.
+Use the same member path escaping as `show`.
+
+The command validates the whole proposed file, using the saved offered-models
+snapshot and the installed drivers. It refuses an invalid change with exit 5
+and leaves the file byte for byte unchanged. A successful save reports the old
+and new value and keeps the ten most recent earlier versions. See the
+[settings command contract](../contracts/settings-cli.v1.md) for exit codes and
+JSON answers.

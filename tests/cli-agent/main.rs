@@ -126,6 +126,7 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
     // catalogue builder. Forms that forbid write flags have their own rows.
     let matrix = [
         ("settings.show", "--json"),
+        ("settings.set", "--by --json"),
         ("help", "--json"),
         ("help.agent", "--agent"),
         ("ls", "-l -a --hidden --limit --offset --json --help"),
@@ -351,6 +352,17 @@ fn cp1_advertised_flags_are_accepted_by_the_shipped_public_parsers() {
             // real processes below, using only trap sources or absent config.
             "fleets" | "models" | "models.show" | "models.list" | "models.set" | "loop.off"
             | "loop.on" | "loop.validate" | "loop.export" | "loop.plan" | "loop.apply" => continue,
+            "settings.set" => {
+                for flag in command["flags"].as_array().unwrap() {
+                    let mut args =
+                        vec!["settings", "set", "telemetry", "false", "--by", "Wiz chat"];
+                    if flag == "--json" {
+                        args.push("--json");
+                    }
+                    assert_eq!(Sandbox::new().run(&args).status.code(), Some(3));
+                }
+                continue;
+            }
             "settings.show" => {
                 for flag in command["flags"].as_array().unwrap() {
                     let output = Sandbox::new().run(&["settings", "show", flag.as_str().unwrap()]);
@@ -516,6 +528,7 @@ fn cp1_catalogue_is_discoverable_without_sources_or_state() {
         actual,
         [
             "settings.show",
+            "settings.set",
             "help",
             "help.agent",
             "ls",
