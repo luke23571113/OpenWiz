@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,6 +14,9 @@ use super::protocol::{
 };
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_FRAMING_BYTES: usize = 64 * 1024;
+const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const DRAIN_DEADLINE: Duration = Duration::from_millis(200);
 const KNOWN_ROUTES: &[&str] = &[
     "pair", "health", "context", "turns", "complete", "draft", "feedback", "bench",
 ];
@@ -109,13 +112,20 @@ fn read_body<R: BufRead>(head: &ParsedHead, reader: &mut R) -> Result<Vec<u8>, R
     }
 }
 
-fn read_chunk_line<R: BufRead>(reader: &mut R) -> Result<String, RefusalEnvelope> {
+fn read_chunk_line<R: BufRead>(
+    reader: &mut R,
+    framing: &mut usize,
+) -> Result<String, RefusalEnvelope> {
     let mut line = Vec::new();
     reader
         .by_ref()
         .take(MAX_CHUNK_LINE)
         .read_until(b'\n', &mut line)
         .map_err(|_| invalid("Incomplete chunked body."))?;
+    *framing += line.len();
+    if *framing > MAX_FRAMING_BYTES {
+        return Err(invalid("Chunk sizes and trailers exceed 64 KiB."));
+    }
     let Some(line) = line.strip_suffix(b"\n") else {
         return Err(invalid("Malformed chunked body."));
     };
@@ -125,15 +135,16 @@ fn read_chunk_line<R: BufRead>(reader: &mut R) -> Result<String, RefusalEnvelope
 
 fn read_chunked<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, RefusalEnvelope> {
     let mut body = Vec::new();
+    let mut framing = 0usize;
     loop {
-        let line = read_chunk_line(reader)?;
+        let line = read_chunk_line(reader, &mut framing)?;
         let size_text = line.split(';').next().unwrap_or("").trim();
         if size_text.is_empty() || !size_text.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(invalid("Malformed chunk size."));
         }
         let size = usize::from_str_radix(size_text, 16).map_err(|_| too_large())?;
         if size == 0 {
-            while !read_chunk_line(reader)?.is_empty() {}
+            while !read_chunk_line(reader, &mut framing)?.is_empty() {}
             return Ok(body);
         }
         if size > MAX_BODY_BYTES - body.len() {
@@ -144,7 +155,7 @@ fn read_chunked<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, RefusalEnvelope> 
         reader
             .read_exact(&mut body[start..])
             .map_err(|_| invalid("Incomplete chunked body."))?;
-        if !read_chunk_line(reader)?.is_empty() {
+        if !read_chunk_line(reader, &mut framing)?.is_empty() {
             return Err(invalid("Malformed chunked body."));
         }
     }
@@ -170,20 +181,39 @@ fn is_json_media_type(value: Option<&str>) -> bool {
 
 const DRAIN_LIMIT: u64 = 2 * MAX_BODY_BYTES as u64;
 
+/// Reads that stop at one wall-clock instant, however slowly bytes arrive.
+struct Deadline {
+    stream: TcpStream,
+    until: Instant,
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
 fn handle_connection(stream: TcpStream, engine: &Arc<Mutex<GhostEngine>>) -> io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut reader = BufReader::new(Deadline {
+        stream: stream.try_clone()?,
+        until: Instant::now() + REQUEST_DEADLINE,
+    });
     let answered = answer(&mut reader, stream.try_clone()?, engine);
     let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    reader.get_mut().until = Instant::now() + DRAIN_DEADLINE;
     let _ = io::copy(&mut reader.take(DRAIN_LIMIT), &mut io::sink());
     answered
 }
 
 fn answer(
-    reader: &mut BufReader<TcpStream>,
+    reader: &mut BufReader<Deadline>,
     mut writer: TcpStream,
     engine: &Arc<Mutex<GhostEngine>>,
 ) -> io::Result<()> {
@@ -319,7 +349,10 @@ fn answer(
 
 fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Option<ParsedHead>> {
     let mut first_line = String::new();
-    let n = reader.read_line(&mut first_line)?;
+    let n = reader
+        .by_ref()
+        .take(MAX_HEADER_BYTES as u64 + 1)
+        .read_line(&mut first_line)?;
     if n == 0 {
         return Ok(None);
     }
@@ -336,7 +369,8 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Option<ParsedHead>> {
     let mut repeated = Vec::new();
     loop {
         let mut line = String::new();
-        let bytes = reader.read_line(&mut line)?;
+        let left = MAX_HEADER_BYTES.saturating_sub(total) as u64 + 1;
+        let bytes = reader.by_ref().take(left).read_line(&mut line)?;
         if bytes == 0 {
             break;
         }

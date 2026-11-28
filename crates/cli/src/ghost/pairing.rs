@@ -1,10 +1,11 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::protocol::Surface;
@@ -45,13 +46,23 @@ impl Area for GhostPairing {
     const WHAT: &'static str = "ghost pairing store";
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum Backing {
     Memory(PairingState),
-    File(PathBuf),
+    File(BoundDir),
 }
 
-#[derive(Clone, Debug)]
+/// The pairing directory as checked at open: every later lock, read and
+/// write goes through this handle, and each call first proves the path still
+/// names it and it is still private to the engine's effective user.
+#[derive(Debug)]
+struct BoundDir {
+    dir: File,
+    path: PathBuf,
+    uid: u32,
+}
+
+#[derive(Debug)]
 pub struct PairingStore {
     backing: Backing,
     entropy: PathBuf,
@@ -75,8 +86,10 @@ impl PairingStore {
 
     pub fn open(state_dir: &Path) -> io::Result<Self> {
         let store = Store::<GhostPairing>::open(state_dir).map_err(|e| io::Error::other(e.0))?;
-        let dir = store.dir().to_path_buf();
-        read_state(&dir)?;
+        let dir = BoundDir::open(store.dir())?;
+        let _lock = dir.lock(false)?;
+        dir.read_state()?;
+        drop(_lock);
         Ok(Self {
             backing: Backing::File(dir),
             entropy: PathBuf::from(SYSTEM_ENTROPY),
@@ -146,10 +159,10 @@ impl PairingStore {
         match &self.backing {
             Backing::Memory(state) => check(state),
             Backing::File(dir) => {
-                let Ok(_lock) = lock(dir, false) else {
+                let Ok(_lock) = dir.lock(false) else {
                     return false;
                 };
-                match read_state(dir) {
+                match dir.read_state() {
                     Ok(Some(state)) => check(&state),
                     Ok(None) | Err(_) => false,
                 }
@@ -175,11 +188,11 @@ impl PairingStore {
         match &mut self.backing {
             Backing::Memory(state) => change(state).map(|(out, _)| out),
             Backing::File(dir) => {
-                let _lock = lock(dir, true)?;
-                let mut state = read_state(dir)?.unwrap_or_default();
+                let _lock = dir.lock(true)?;
+                let mut state = dir.read_state()?.unwrap_or_default();
                 let (out, changed) = change(&mut state)?;
                 if changed {
-                    write_state(dir, &state)?;
+                    dir.write_state(&state)?;
                 }
                 Ok(out)
             }
@@ -198,85 +211,126 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn private_file(path: &Path, dir: &Path) -> io::Result<bool> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let refuse = |why: &str| {
-        Err(io::Error::other(format!(
-            "{} {why}; the ghost pairing store must be a private regular file",
-            path.display()
-        )))
-    };
-    if !meta.file_type().is_file() {
-        return refuse("is not a regular file");
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        return refuse("is open to other users");
-    }
-    if meta.uid() != fs::metadata(dir)?.uid() {
-        return refuse("has a different owner from its directory");
-    }
-    Ok(true)
+fn refuse(path: &Path, why: &str) -> io::Error {
+    io::Error::other(format!(
+        "{} {why}; the ghost pairing store must stay in a private directory of this user",
+        path.display()
+    ))
 }
 
-fn lock(dir: &Path, exclusive: bool) -> io::Result<HeldLock> {
-    let path = dir.join(LOCK_FILE);
-    let existed = private_file(&path, dir)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)?;
-    if !existed {
-        private_file(&path, dir)?;
+fn private_to(stat: &Stat, kind: FileType, uid: u32) -> Result<(), &'static str> {
+    if FileType::from_raw_mode(stat.st_mode) != kind {
+        return Err("is not the expected kind of file");
     }
-    if exclusive {
-        file.lock()?;
-    } else {
-        file.lock_shared()?;
+    if Mode::from_raw_mode(stat.st_mode).intersects(Mode::RWXG | Mode::RWXO) {
+        return Err("is open to other users");
     }
-    Ok(HeldLock(file))
+    if stat.st_uid != uid {
+        return Err("is not owned by the user running the engine");
+    }
+    Ok(())
 }
 
-fn read_state(dir: &Path) -> io::Result<Option<PairingState>> {
-    let path = dir.join(STORE_FILE);
-    if !private_file(&path, dir)? {
-        return Ok(None);
+impl BoundDir {
+    fn open(path: &Path) -> io::Result<Self> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir = File::from(rustix::fs::openat(CWD, path, flags, Mode::empty())?);
+        let probe = format!(
+            ".owner.{}.{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let made = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
+        let made = rustix::fs::openat(&dir, probe.as_str(), made | OFlags::CLOEXEC, Mode::RUSR)?;
+        let uid = rustix::fs::fstat(&made)?.st_uid;
+        rustix::fs::unlinkat(&dir, probe.as_str(), AtFlags::empty())?;
+        let bound = Self {
+            dir,
+            path: path.to_path_buf(),
+            uid,
+        };
+        bound.check()?;
+        Ok(bound)
     }
-    let text = fs::read_to_string(&path)?;
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|e| io::Error::other(format!("{} cannot be read: {e}", path.display())))
-}
 
-fn write_state(dir: &Path, state: &PairingState) -> io::Result<()> {
-    let path = dir.join(STORE_FILE);
-    let tmp = dir.join(format!(
-        "{STORE_FILE}.tmp.{}.{}",
-        std::process::id(),
-        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let json = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(&json)?;
-            f.sync_all()
+    fn check(&self) -> io::Result<()> {
+        let held = rustix::fs::fstat(&self.dir)?;
+        private_to(&held, FileType::Directory, self.uid).map_err(|why| refuse(&self.path, why))?;
+        let named = rustix::fs::statat(CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| refuse(&self.path, "is gone"))?;
+        if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(refuse(&self.path, "was replaced after the store opened"));
+        }
+        Ok(())
+    }
+
+    fn open_file(&self, name: &str, flags: OFlags) -> io::Result<Option<File>> {
+        let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let path = self.path.join(name);
+        let fd = match rustix::fs::openat(&self.dir, name, flags, Mode::RUSR | Mode::WUSR) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::LOOP) => return Err(refuse(&path, "is a symlink")),
+            Err(e) => return Err(e.into()),
+        };
+        let stat = rustix::fs::fstat(&fd)?;
+        private_to(&stat, FileType::RegularFile, self.uid).map_err(|why| refuse(&path, why))?;
+        Ok(Some(File::from(fd)))
+    }
+
+    fn lock(&self, exclusive: bool) -> io::Result<HeldLock> {
+        self.check()?;
+        let file = self
+            .open_file(LOCK_FILE, OFlags::RDWR | OFlags::CREATE)?
+            .ok_or_else(|| refuse(&self.path.join(LOCK_FILE), "is gone"))?;
+        if exclusive {
+            file.lock()?;
+        } else {
+            file.lock_shared()?;
+        }
+        self.check()?;
+        Ok(HeldLock(file))
+    }
+
+    fn read_state(&self) -> io::Result<Option<PairingState>> {
+        let Some(mut file) = self.open_file(STORE_FILE, OFlags::RDONLY)? else {
+            return Ok(None);
+        };
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        serde_json::from_str(&text).map(Some).map_err(|e| {
+            let path = self.path.join(STORE_FILE);
+            io::Error::other(format!("{} cannot be read: {e}", path.display()))
         })
-        .and_then(|()| fs::rename(&tmp, &path))
-        .and_then(|()| File::open(dir)?.sync_all());
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
     }
-    written
+
+    fn write_state(&self, state: &PairingState) -> io::Result<()> {
+        let tmp = format!(
+            "{STORE_FILE}.tmp.{}.{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let json = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+        let written = self
+            .open_file(&tmp, flags)
+            .and_then(|f| f.ok_or_else(|| refuse(&self.path.join(&tmp), "is gone")))
+            .and_then(|mut f| {
+                f.write_all(&json)?;
+                f.sync_all()
+            })
+            .and_then(|()| self.check())
+            .and_then(|()| {
+                Ok(rustix::fs::renameat(
+                    &self.dir, &tmp, &self.dir, STORE_FILE,
+                )?)
+            })
+            .and_then(|()| Ok(rustix::fs::fsync(&self.dir)?));
+        if written.is_err() {
+            let _ = rustix::fs::unlinkat(&self.dir, tmp.as_str(), AtFlags::empty());
+        }
+        written
+    }
 }
 
 fn now_secs() -> u64 {

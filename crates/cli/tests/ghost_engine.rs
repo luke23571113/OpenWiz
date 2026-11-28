@@ -1119,16 +1119,25 @@ fn pairing_store_refuses_once_its_directory_is_opened_or_replaced() {
     assert!(store.issue_code().is_err(), "wrote into an open directory");
     assert!(!store.verify_token(&token), "verified in an open directory");
     fs::set_permissions(&ghost, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(store.verify_token(&token), "a restored directory should verify");
+    assert!(
+        store.verify_token(&token),
+        "a restored directory should verify"
+    );
 
     fs::rename(&ghost, &moved).unwrap();
     let swapped = home.private_dir("state/ghost");
     assert!(store.issue_code().is_err(), "wrote after a directory swap");
-    assert!(!store.verify_token(&token), "verified after a directory swap");
+    assert!(
+        !store.verify_token(&token),
+        "verified after a directory swap"
+    );
     assert_eq!(fs::read_dir(&swapped).unwrap().count(), 0, "wrote the swap");
     fs::remove_dir(&swapped).unwrap();
     std::os::unix::fs::symlink(&moved, &ghost).unwrap();
-    assert!(store.issue_code().is_err(), "wrote through a symlinked directory");
+    assert!(
+        store.issue_code().is_err(),
+        "wrote through a symlinked directory"
+    );
     fs::remove_file(&ghost).unwrap();
     fs::rename(&moved, &ghost).unwrap();
 
@@ -1136,7 +1145,10 @@ fn pairing_store_refuses_once_its_directory_is_opened_or_replaced() {
     assert!(store.issue_code().is_err(), "issued over a torn store");
     assert_eq!(fs::read(ghost.join("pairing.json")).unwrap(), b"{torn");
     fs::write(ghost.join("pairing.json"), &saved).unwrap();
-    assert!(store.verify_token(&token), "the retry lost the saved credential");
+    assert!(
+        store.verify_token(&token),
+        "the retry lost the saved credential"
+    );
     assert!(store.issue_code().is_ok(), "the retry should issue");
     assert!(store.verify_token(&token), "issuing dropped the credential");
 }
@@ -1182,7 +1194,11 @@ fn http_bounds_each_connection_by_a_deadline_and_caps_chunk_framing() {
     let token = srv.issue_and_pair(None);
     let host = format!("Host: 127.0.0.1:{}\r\n", srv.port);
     assert!(
-        answered_while_held(&srv, &token, format!("POST /ghost/v1/health HTTP/1.1\r\n{host}X-Slow: ")),
+        answered_while_held(
+            &srv,
+            &token,
+            format!("POST /ghost/v1/health HTTP/1.1\r\n{host}X-Slow: ")
+        ),
         "a trickled request head held the listener"
     );
     let refused = format!(
