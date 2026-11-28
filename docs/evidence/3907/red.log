@@ -1,0 +1,11 @@
+Command: python3 -I docs/evidence/3907/check_packs.py
+Exit: 1
+AssertionError: 1 != 0 : drill-sergeant must pass the persona and theme schema
+AssertionError: 1 != 0 : hype-coach must pass the persona and theme schema
+AssertionError: 1 != 0 : zen-monk must pass the persona and theme schema
+AssertionError: Lists differ: ['drill-sergeant', 'hype-coach', 'zen-monk'] != []
+AssertionError: Lists differ: [] != ['persona.json', 'theme.json']
+AssertionError: 0 != 1 : drill-sergeant needs exactly one inventory row
+AssertionError: False is not true : drill-sergeant must ship a theme
+FAILED (failures=7)
+Ran 5 tests
