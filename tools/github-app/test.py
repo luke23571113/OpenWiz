@@ -1882,6 +1882,49 @@ with patch("datetime.datetime", DeviceClock), patch("time.time", return_value=fi
             self.assertFalse("synthetic-context" in str(caught.exception), "a failure printed the output")
 
 
+class SuiteSpeedTests(unittest.TestCase):
+    def test_local_fake_servers_use_fast_shutdown_poll(self):
+        seen = []
+        real_serve = ThreadingHTTPServer.serve_forever
+
+        def record_serve(server, poll_interval=0.5):
+            seen.append(poll_interval)
+            return real_serve(server, poll_interval=poll_interval)
+
+        with mock.patch.object(ThreadingHTTPServer, "serve_forever", record_serve):
+            with fake_github(b"synthetic-pem"):
+                pass
+            sys.path.insert(0, str(HERE))
+            import test_pr_opener
+            with test_pr_opener.fake_github():
+                pass
+        self.assertEqual(len(seen), 2)
+        for interval in seen:
+            self.assertLessEqual(interval, 0.02)
+
+    def test_key_fixture_reuses_throwaway_key_across_tests(self):
+        real_run = subprocess.run
+        keygen_calls = []
+
+        def counting_run(cmd, *args, **kwargs):
+            if isinstance(cmd, (list, tuple)) and "genpkey" in cmd:
+                keygen_calls.append(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        first = KeyFixture()
+        second = KeyFixture()
+        with mock.patch.object(subprocess, "run", counting_run):
+            first.setUp()
+            self.addCleanup(first.doCleanups)
+            after_first = len(keygen_calls)
+            second.setUp()
+            self.addCleanup(second.doCleanups)
+        self.assertEqual(len(keygen_calls), after_first, "second KeyFixture.setUp must reuse cached key")
+        self.assertNotEqual(first.key, second.key)
+        self.assertEqual(first.key.read_bytes(), second.key.read_bytes())
+        self.assertEqual(second.key.stat().st_mode & 0o777, 0o600)
+
+
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE))
     from test_pr_opener import PrOpenerTests  # noqa: F401 -- discovered by unittest.main()
