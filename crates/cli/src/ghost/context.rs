@@ -9,11 +9,12 @@ use openwiz_core::fleet::model::IssueState;
 use super::Sources;
 use super::protocol::{
     ContextPack, ConversationContext, GlossaryEntry, GrillEntry, OpenWork, SCHEMA_ID, SkillContext,
-    SpecEntry, TicketEntry, Turn,
+    SpecEntry, TicketEntry, Turn, TurnRole,
 };
 use super::recall::RecallIndex;
 
 const RECORDS_READ_BUDGET: Duration = Duration::from_secs(10);
+const MAX_SENT_MESSAGES: usize = 2000;
 
 pub struct ContextStore {
     pack: ContextPack,
@@ -107,41 +108,51 @@ impl ContextStore {
             let start = turns.len() - 3;
             turns = turns.split_off(start);
         }
-        self.revision_seq += 1;
-        let rev = format!("ctx-{:04}", self.revision_seq);
-        self.pack.revision = rev;
+        for turn in &turns {
+            if turn.role == TurnRole::User {
+                self.ingest_sent_message(&turn.text);
+            }
+        }
         self.pack.conversation = ConversationContext {
             session_id,
             agent,
             turns,
         };
-        self.recall = RecallIndex::build(&self.pack, &self.sent_messages);
-        self.rebuild_count += 1;
+        if self.has_sources() {
+            self.rebuild_from_sources();
+        } else {
+            self.rebuild_recall();
+        }
         self.revision()
     }
 
     pub fn record_sent_message(&mut self, text: String) -> &str {
-        let trimmed = text.trim().to_owned();
-        if !trimmed.is_empty() {
-            if !self.sent_messages.contains(&trimmed) {
-                self.sent_messages.push(trimmed.clone());
-            }
-            if trimmed.len() <= 120
-                && !self
-                    .pack
-                    .skill
-                    .phrases
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case(&trimmed))
-            {
-                self.pack.skill.phrases.push(trimmed);
-            }
+        self.ingest_sent_message(&text);
+        self.rebuild_recall();
+        self.revision()
+    }
+
+    fn has_sources(&self) -> bool {
+        self.github.is_some() || self.glossary_path.is_some() || self.skill_path.is_some()
+    }
+
+    fn ingest_sent_message(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || self.sent_messages.iter().any(|m| m == trimmed) {
+            return;
         }
+        if self.sent_messages.len() >= MAX_SENT_MESSAGES {
+            self.sent_messages.remove(0);
+        }
+        self.sent_messages.push(trimmed.to_owned());
+        add_phrase(&mut self.pack.skill, trimmed);
+    }
+
+    fn rebuild_recall(&mut self) {
         self.revision_seq += 1;
         self.pack.revision = format!("ctx-{:04}", self.revision_seq);
         self.recall = RecallIndex::build(&self.pack, &self.sent_messages);
         self.rebuild_count += 1;
-        self.revision()
     }
 
     fn rebuild_from_sources(&mut self) {
@@ -154,16 +165,7 @@ impl ContextStore {
             .and_then(load_skill_file)
             .unwrap_or_default();
         for msg in &self.sent_messages {
-            let trimmed = msg.trim();
-            if !trimmed.is_empty()
-                && trimmed.len() <= 120
-                && !skill
-                    .phrases
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case(trimmed))
-            {
-                skill.phrases.push(trimmed.to_owned());
-            }
+            add_phrase(&mut skill, msg);
         }
 
         let glossary = self
@@ -172,7 +174,11 @@ impl ContextStore {
             .and_then(load_glossary_file)
             .unwrap_or_default();
 
-        let open_work = self.github.as_ref().map(read_open_work).unwrap_or_default();
+        let open_work = match self.github.as_ref().map(read_open_work) {
+            Some(Some(read)) => read,
+            Some(None) => self.pack.open_work.clone(),
+            None => OpenWork::default(),
+        };
 
         self.pack = ContextPack {
             schema: SCHEMA_ID.to_owned(),
@@ -195,19 +201,37 @@ fn load_skill_file(path: &Path) -> Option<SkillContext> {
 
 fn load_glossary_file(path: &Path) -> Option<Vec<GlossaryEntry>> {
     let text = fs::read_to_string(path).ok()?;
-    let mut entries = Vec::new();
-    let mut current_term: Option<String> = None;
+    Some(parse_glossary(&text))
+}
+
+fn bold_definition(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix("**")?;
+    let (term, after) = rest.split_once("**")?;
+    let meaning = after.strip_prefix(':')?;
+    let term = term.trim();
+    (!term.is_empty()).then_some((term, meaning.trim()))
+}
+
+fn parse_glossary(text: &str) -> Vec<GlossaryEntry> {
+    let mut entries: Vec<GlossaryEntry> = Vec::new();
+    let mut open = false;
 
     for raw_line in text.lines() {
         let line = raw_line.trim();
-        if let Some(heading) = line.strip_prefix("## ") {
-            let term = heading.trim();
-            if !term.is_empty() {
-                current_term = Some(term.to_owned());
-            }
+        if line.is_empty() || line.starts_with('#') {
+            open = false;
+            continue;
+        }
+        if let Some((term, meaning)) = bold_definition(line) {
+            entries.push(GlossaryEntry {
+                term: term.to_owned(),
+                meaning: meaning.to_owned(),
+            });
+            open = true;
             continue;
         }
         if line.starts_with('|') && line.ends_with('|') {
+            open = false;
             let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
             if cells.len() >= 2 {
                 let term = cells[0].trim_matches('`').trim_matches('*').trim();
@@ -226,28 +250,35 @@ fn load_glossary_file(path: &Path) -> Option<Vec<GlossaryEntry>> {
             }
             continue;
         }
-        if let Some(term) = current_term.as_ref()
-            && !line.is_empty()
-            && !line.starts_with('#')
-            && !line.starts_with('>')
-        {
-            entries.push(GlossaryEntry {
-                term: term.clone(),
-                meaning: line.to_owned(),
-            });
-            current_term = None;
+        if open && let Some(last) = entries.last_mut() {
+            if !last.meaning.is_empty() {
+                last.meaning.push(' ');
+            }
+            last.meaning.push_str(line);
         }
     }
 
-    Some(entries)
+    entries.retain(|e| !e.meaning.is_empty());
+    entries
 }
 
-fn read_open_work(github: &GitHubFleets) -> OpenWork {
+fn add_phrase(skill: &mut SkillContext, text: &str) {
+    let trimmed = text.trim();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 120
+        && !skill
+            .phrases
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(trimmed))
+    {
+        skill.phrases.push(trimmed.to_owned());
+    }
+}
+
+fn read_open_work(github: &GitHubFleets) -> Option<OpenWork> {
     let deadline = Instant::now() + RECORDS_READ_BUDGET;
-    let Ok(listed) = github.issues(deadline) else {
-        return OpenWork::default();
-    };
-    open_work_from_issues(&listed.rows)
+    let listed = github.issues(deadline).ok()?;
+    Some(open_work_from_issues(&listed.rows))
 }
 
 fn open_work_from_issues(rows: &[IssueRow]) -> OpenWork {

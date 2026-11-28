@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -58,16 +58,136 @@ struct ParsedHead {
     method: String,
     target: String,
     headers: HashMap<String, String>,
+    repeated: Vec<String>,
 }
+
+const MAX_CHUNK_LINE: u64 = 1024;
+
+fn invalid(message: &str) -> RefusalEnvelope {
+    RefusalEnvelope::new(RefusalCode::InvalidRequest, message)
+}
+
+fn too_large() -> RefusalEnvelope {
+    RefusalEnvelope::new(RefusalCode::PayloadTooLarge, "Request body exceeds 1 MiB.")
+}
+
+fn read_body<R: BufRead>(head: &ParsedHead, reader: &mut R) -> Result<Vec<u8>, RefusalEnvelope> {
+    let framing = ["content-length", "transfer-encoding"];
+    if head
+        .repeated
+        .iter()
+        .any(|name| framing.contains(&name.as_str()))
+    {
+        return Err(invalid(
+            "Repeated Content-Length or Transfer-Encoding header.",
+        ));
+    }
+    let length = head.headers.get("content-length");
+    match head.headers.get("transfer-encoding") {
+        Some(_) if length.is_some() => Err(invalid(
+            "Content-Length and Transfer-Encoding must not both be sent.",
+        )),
+        Some(coding) if coding.trim().eq_ignore_ascii_case("chunked") => read_chunked(reader),
+        Some(_) => Err(invalid("Transfer-Encoding must be chunked.")),
+        None => {
+            let length = match length {
+                None => 0usize,
+                Some(raw) => raw
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| invalid("Invalid Content-Length header."))?,
+            };
+            if length > MAX_BODY_BYTES {
+                return Err(too_large());
+            }
+            let mut body = vec![0u8; length];
+            reader
+                .read_exact(&mut body)
+                .map_err(|_| invalid("Incomplete request body."))?;
+            Ok(body)
+        }
+    }
+}
+
+fn read_chunk_line<R: BufRead>(reader: &mut R) -> Result<String, RefusalEnvelope> {
+    let mut line = Vec::new();
+    reader
+        .by_ref()
+        .take(MAX_CHUNK_LINE)
+        .read_until(b'\n', &mut line)
+        .map_err(|_| invalid("Incomplete chunked body."))?;
+    let Some(line) = line.strip_suffix(b"\n") else {
+        return Err(invalid("Malformed chunked body."));
+    };
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    String::from_utf8(line.to_vec()).map_err(|_| invalid("Malformed chunked body."))
+}
+
+fn read_chunked<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, RefusalEnvelope> {
+    let mut body = Vec::new();
+    loop {
+        let line = read_chunk_line(reader)?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        if size_text.is_empty() || !size_text.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(invalid("Malformed chunk size."));
+        }
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| too_large())?;
+        if size == 0 {
+            while !read_chunk_line(reader)?.is_empty() {}
+            return Ok(body);
+        }
+        if size > MAX_BODY_BYTES - body.len() {
+            return Err(too_large());
+        }
+        let start = body.len();
+        body.resize(start + size, 0);
+        reader
+            .read_exact(&mut body[start..])
+            .map_err(|_| invalid("Incomplete chunked body."))?;
+        if !read_chunk_line(reader)?.is_empty() {
+            return Err(invalid("Malformed chunked body."));
+        }
+    }
+}
+
+fn is_json_media_type(value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let mut parts = value.split(';');
+    let media = parts.next().unwrap_or("").trim();
+    if !media.eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    parts.all(|param| match param.split_once('=') {
+        Some((name, value)) if name.trim().eq_ignore_ascii_case("charset") => {
+            value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+        }
+        Some(_) => true,
+        None => param.trim().is_empty(),
+    })
+}
+
+const DRAIN_LIMIT: u64 = 2 * MAX_BODY_BYTES as u64;
 
 fn handle_connection(stream: TcpStream, engine: &Arc<Mutex<GhostEngine>>) -> io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
+    let answered = answer(&mut reader, stream.try_clone()?, engine);
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = io::copy(&mut reader.take(DRAIN_LIMIT), &mut io::sink());
+    answered
+}
 
-    let Some(head) = read_head(&mut reader)? else {
+fn answer(
+    reader: &mut BufReader<TcpStream>,
+    mut writer: TcpStream,
+    engine: &Arc<Mutex<GhostEngine>>,
+) -> io::Result<()> {
+    let Some(head) = read_head(reader)? else {
         return Ok(());
     };
 
@@ -162,32 +282,19 @@ fn handle_connection(stream: TcpStream, engine: &Arc<Mutex<GhostEngine>>) -> io:
         return write_json_response(&mut writer, status, &body, allowed_origin);
     };
 
-    let content_length = match head.headers.get("content-length") {
-        None => 0usize,
-        Some(raw) => match raw.trim().parse::<usize>() {
-            Ok(n) => n,
-            Err(_) => {
-                let (status, body) = RefusalEnvelope::new(
-                    RefusalCode::InvalidRequest,
-                    "Invalid Content-Length header.",
-                )
-                .into_response();
-                return write_json_response(&mut writer, status, &body, allowed_origin);
-            }
-        },
+    let raw_body = match read_body(&head, reader) {
+        Ok(body) => body,
+        Err(refusal) => {
+            let (status, body) = refusal.into_response();
+            return write_json_response(&mut writer, status, &body, allowed_origin);
+        }
     };
-    if content_length > MAX_BODY_BYTES {
-        let (status, body) =
-            RefusalEnvelope::new(RefusalCode::PayloadTooLarge, "Request body exceeds 1 MiB.")
-                .into_response();
-        return write_json_response(&mut writer, status, &body, allowed_origin);
-    }
-
-    let mut raw_body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut raw_body).is_err() {
-        let (status, body) =
-            RefusalEnvelope::new(RefusalCode::InvalidRequest, "Incomplete request body.")
-                .into_response();
+    if !is_json_media_type(head.headers.get("content-type").map(String::as_str)) {
+        let (status, body) = RefusalEnvelope::new(
+            RefusalCode::InvalidRequest,
+            "Content-Type must be application/json.",
+        )
+        .into_response();
         return write_json_response(&mut writer, status, &body, allowed_origin);
     }
 
@@ -226,6 +333,7 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Option<ParsedHead>> {
     };
 
     let mut headers = HashMap::new();
+    let mut repeated = Vec::new();
     loop {
         let mut line = String::new();
         let bytes = reader.read_line(&mut line)?;
@@ -241,7 +349,13 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Option<ParsedHead>> {
             break;
         }
         if let Some((name, value)) = trimmed.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+            let name = name.trim().to_ascii_lowercase();
+            if headers
+                .insert(name.clone(), value.trim().to_owned())
+                .is_some()
+            {
+                repeated.push(name);
+            }
         }
     }
 
@@ -249,6 +363,7 @@ fn read_head<R: BufRead>(reader: &mut R) -> io::Result<Option<ParsedHead>> {
         method,
         target,
         headers,
+        repeated,
     }))
 }
 
