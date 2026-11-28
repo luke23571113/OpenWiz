@@ -206,6 +206,20 @@ class Pinned(unittest.TestCase):
         self.assertNotIn('WizSkills pin', ' '.join(E.manifest_problems(manifest)))
         self.assertEqual(E.wizskills_revision(self.ws.pin), manifest['wizskills'])
 
+    def test_run_freezes_the_enabled_judge_with_the_wizskills_pin(self):
+        out = Path(self.root, 'results')
+        flags = argparse.Namespace(rev='HEAD', wizskills=str(self.ws.path), wizskills_commit=self.ws.main,
+                                   out=str(out), case=None, env_file=None)
+        env = {'OPENWIZ_JEV': '1', 'TYPESAFE_API_KEY': 'synthetic-typesafe-key',
+               'OPENROUTER_API_KEY': 'synthetic-openrouter-key'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(E, 'check', return_value=([], [], {})):
+            self.assertEqual(E.cmd_run(flags), 0)
+        manifest = json.loads((out / 'manifest.json').read_text())
+        self.assertIn('judge_jev', manifest['settings'])
+        self.assertIn('model', manifest['settings']['judge_jev'])
+        self.assertEqual(manifest['wizskills'], {'commit': self.ws.main,
+                                                'tree': git(self.ws.path, 'rev-parse', 'HEAD^{tree}')})
+
     def test_bad_rev_and_corrupt_plugin_refuse_with_exit_2(self):
         for rev in ('nonexistent-rev', '--all'):
             with self.subTest(rev=rev):
