@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::ops::Deref;
 
-// Serde's derived struct decoders also accept positional sequences. Settings
-// requires objects at every struct boundary, including rows inside maps and lists.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Object<T>(T);
 
@@ -165,7 +163,6 @@ struct Key {
     set_at: Option<String>,
 }
 
-/// Validate the settings document after the JSON input has been checked for duplicate keys.
 pub fn read<'de, D: Deserializer<'de>>(input: D) -> Result<(), &'static str> {
     let Object(doc) =
         Object::<Document>::deserialize(input).map_err(|_| "Invalid settings shape.")?;
