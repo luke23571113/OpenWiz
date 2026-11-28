@@ -1,6 +1,3 @@
-#!/usr/bin/env python3
-"""Exercise the privacy CLI with independently supplied caller inputs."""
-
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +8,6 @@ import unittest
 
 CHECKER = Path(__file__).with_name("check.py").resolve()
 LITERAL = "synthetic-caller-literal-z7"
-# Only the repository-specific ancestry anchors change for this offline fixture.
 RUN_CHECKER = """
 import runpy
 import sys
@@ -61,6 +57,7 @@ class CallerInputs(unittest.TestCase):
              self.root, self.base, "--repo", ".", "--git-tree", head,
              "--base", self.base, "--head", head,
              "--title-file", str(self.inputs / "title"),
+             "--body-file", str(self.inputs / "body"),
              "--literals", str(self.inputs / "literals"), "--require-literals"],
             cwd=self.caller, env=self.env, capture_output=True, text=True,
         )
