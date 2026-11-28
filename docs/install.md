@@ -34,7 +34,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
 1. **Preflight.** It clones this repository at `<tag>` into a private temporary folder as `$openwiz` (`git clone --depth 1 --branch "$tag" -- https://github.com/openwizdev/OpenWiz "$openwiz"`, and only after the whole value of `<tag>` matches `v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)`) and checks this computer: Python, a supported system, free disk space, and whether `room-cli`, `gh` and `git` are installed. It reads only; anything missing comes with its next step. A missing `room-cli` never stops it: it says CloudRoom is optional, needed only if you pick it. On an Intel Mac it reads ready and notes that agents run on this computer or on boat.dev.
 
-   ```sh no-run: needs the selected OpenWiz checkout and installer prerequisites
+   ```sh no-run: needs the selected OpenWiz source tree and installer prerequisites
    python3 -I "$openwiz"/tools/install/install preflight
    ```
 
@@ -56,7 +56,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
 
    **Early builds (OpenWiz Pro, opt-in):** with no extra flag, `install download` reads only public releases from `openwizdev/OpenWiz` and installs on the `packaged` channel. Because step 1's `$openwiz` clone is pinned to `v0.1.1` (which does not accept `--early`), OpenWiz Pro members first clone the current default branch into a separate private temporary folder (or use an installer from `0.2.0` or later once released), then pass `--early` to `install download`:
 
-   ```sh no-run: needs network access to fetch the pinned OpenWiz checkout
+   ```sh no-run: needs network access to fetch the pinned OpenWiz source tree
    openwiz_early=$(mktemp -d)/OpenWiz
    git clone --depth 1 https://github.com/openwizdev/OpenWiz "$openwiz_early"
    python3 -I "$openwiz_early"/tools/install/install download --early --target <target> --dir <new private folder>
