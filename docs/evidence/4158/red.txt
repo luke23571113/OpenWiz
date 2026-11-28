@@ -1,3 +1,4 @@
+Marketplace revision: 0612c3ad53f953be8e61d38ff606544770991a18
 $ node tests/fixtures/plugin-distribution-pins/check.mjs "$marketplace_checkout"
 version range: accepted
 tag ref: accepted

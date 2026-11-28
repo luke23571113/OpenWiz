@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const revision = "7e3e12a26f610a539ef41dd25824d2fbff623b0e";
+const revision = "0612c3ad53f953be8e61d38ff606544770991a18";
 const [checkout, ...extraArgs] = process.argv.slice(2);
 assert.ok(checkout && extraArgs.length === 0, "Pass the local marketplace checkout.");
 const cases = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
