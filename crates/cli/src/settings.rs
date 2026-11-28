@@ -24,6 +24,9 @@ enum Failure {
 }
 
 pub(crate) fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    if matches!(args.first().map(String::as_str), Some("undo" | "history")) {
+        return run_history_command(args, stdout, stderr);
+    }
     if args.first().is_some_and(|arg| arg == "set") {
         return run_set(args, stdout, stderr);
     }
@@ -407,4 +410,194 @@ fn publish_settings(directory: &impl std::os::fd::AsFd, document: &Value) -> io:
         let _ = at::unlinkat(directory, name.as_str(), AtFlags::empty());
     }
     result
+}
+
+fn run_history_command(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+    let is_undo = args[0] == "undo";
+    let request = Request {
+        json: args.iter().any(|arg| arg == "--json"),
+        command: if is_undo {
+            "settings.undo"
+        } else {
+            "settings.history"
+        },
+    };
+    response::run(&request, stdout, stderr, |stdout, stderr| {
+        let outcome = if is_undo {
+            undo(&args[1..])
+        } else {
+            history(&args[1..])
+        };
+        let (answer, code) = match outcome {
+            Ok(answer) => (answer, 0),
+            Err(SetError::Missing) if request.json => {
+                (json!({"schema": SCHEMA, "kind": "missing"}), 3)
+            }
+            Err(error) => {
+                let (reason, code) = match error {
+                    SetError::Missing => ("Settings file is missing.", 3),
+                    SetError::Usage(reason) => (reason, 2),
+                    SetError::Read(reason) => (reason, 1),
+                    SetError::Refused(reason) => (reason, 5),
+                };
+                let _ = writeln!(stderr, "openwiz: {reason}");
+                if !request.json || code != 5 {
+                    return code;
+                }
+                (
+                    json!({"schema": SCHEMA, "kind": "refused", "reason": reason}),
+                    code,
+                )
+            }
+        };
+        let written = if request.json {
+            writeln!(stdout, "{answer}")
+        } else if is_undo {
+            write_set_text(stdout, &answer)
+        } else {
+            answer["entries"]
+                .as_array()
+                .expect("history entries")
+                .iter()
+                .try_for_each(|entry| writeln!(stdout, "{entry}"))
+        };
+        if written.and_then(|()| stdout.flush()).is_ok() {
+            code
+        } else {
+            1
+        }
+    })
+}
+
+fn undo(mut args: &[String]) -> Result<Value, SetError> {
+    const USAGE: SetError =
+        SetError::Usage("Expected settings undo [<n>] --by <settings tab|Wiz chat> [--json].");
+    let mut steps = 1;
+    if let Some((count, tail)) = args.split_first()
+        && !count.starts_with('-')
+    {
+        if !count.bytes().all(|byte| byte.is_ascii_digit())
+            || count.bytes().all(|byte| byte == b'0')
+        {
+            return Err(USAGE);
+        }
+        steps = count.parse().unwrap_or(usize::MAX);
+        args = tail;
+    }
+    let by = match args {
+        [flag, by] if flag == "--by" => by,
+        [flag, by, json] | [json, flag, by] if flag == "--by" && json == "--json" => by,
+        _ => return Err(USAGE),
+    };
+    let by = settings::ChangedBy::parse(by).ok_or(USAGE)?;
+    write_settings(|current| {
+        let mut current = current.ok_or(SetError::Missing)?;
+        settings::read(&current).map_err(SetError::Read)?;
+        let version = current["version"].as_u64().expect("validated version");
+        let fields = current.as_object_mut().expect("validated document");
+        let schema = fields.remove("schema").expect("validated schema");
+        let Some(Value::Array(versions)) = fields.remove("history") else {
+            unreachable!("validated history")
+        };
+        let mut target = settings::history::steps_back(&versions, steps)
+            .ok_or(SetError::Refused(
+                "The requested settings version is outside the retained history.",
+            ))?
+            .clone();
+        let changes: Vec<Value> = settings_changes(&current, &target)
+            .into_iter()
+            .map(|(path, old, new)| json!({ "path": path, "old": old, "new": new }))
+            .collect();
+        let (version, versions) =
+            settings::next_version(version, versions, current).map_err(SetError::Refused)?;
+        target["schema"] = schema;
+        target["version"] = json!(version);
+        target["changed_at"] = json!(crate::utc(crate::SystemClock.now()));
+        target["changed_by"] = json!(by.as_str());
+        target["history"] = Value::Array(versions);
+        Ok((
+            target,
+            json!({"schema": SCHEMA, "kind": "changed", "version": version, "changes": changes}),
+        ))
+    })
+}
+
+fn history(args: &[String]) -> Result<Value, SetError> {
+    if !(args.is_empty() || args.len() == 1 && args[0] == "--json") {
+        return Err(SetError::Usage("Expected settings history [--json]."));
+    }
+    let directory = at::openat(
+        CWD,
+        ".openwiz",
+        SAFE_OPEN | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .map_err(|error| match error {
+        Errno::NOENT => SetError::Missing,
+        _ => SetError::Read("Cannot open the settings directory."),
+    })?;
+    let doc = read_json_at(&directory, SETTINGS_NAME)?.ok_or(SetError::Missing)?;
+    settings::read(&doc).map_err(SetError::Read)?;
+    let versions = doc["history"].as_array().expect("validated history");
+    let entries: Vec<Value> = settings::history::newest_first(versions)
+        .map(|(prior, entry)| {
+            let paths: Vec<_> = prior
+                .map(|prior| settings_changes(prior, entry))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(path, _, _)| path)
+                .collect();
+            json!({"version": entry["version"], "changed_at": entry["changed_at"],
+                   "changed_by": entry["changed_by"], "paths": paths})
+        })
+        .collect();
+    Ok(json!({"schema": SCHEMA, "kind": "history", "entries": entries}))
+}
+
+type SettingChange<'a> = (String, Option<&'a Value>, Option<&'a Value>);
+
+fn settings_changes<'a>(before: &'a Value, after: &'a Value) -> Vec<SettingChange<'a>> {
+    let mut changes = Vec::new();
+    compare_fields(
+        before.as_object().expect("validated settings"),
+        after.as_object().expect("validated settings"),
+        "",
+        &mut changes,
+    );
+    changes
+}
+
+fn compare_fields<'a>(
+    before: &'a serde_json::Map<String, Value>,
+    after: &'a serde_json::Map<String, Value>,
+    parent: &str,
+    changes: &mut Vec<SettingChange<'a>>,
+) {
+    let members: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    for member in members {
+        if parent.is_empty()
+            && matches!(
+                member.as_str(),
+                "schema" | "history" | "version" | "changed_at" | "changed_by"
+            )
+        {
+            continue;
+        }
+        let old = before.get(member);
+        let new = after.get(member);
+        if old == new {
+            continue;
+        }
+        let escaped = member.replace('\\', "\\\\").replace('.', "\\.");
+        let path = if parent.is_empty() {
+            escaped
+        } else {
+            format!("{parent}.{escaped}")
+        };
+        if let (Some(Value::Object(old)), Some(Value::Object(new))) = (old, new) {
+            compare_fields(old, new, &path, changes);
+        } else {
+            changes.push((path, old, new));
+        }
+    }
 }

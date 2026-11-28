@@ -43,3 +43,18 @@ byte unchanged. A successful save reports the old and new value and keeps the
 ten most recent earlier versions. See the
 [settings command contract](../contracts/settings-cli.v1.md) for exit codes and
 JSON answers.
+
+## `openwiz settings undo` and `openwiz settings history`
+
+From the home checkout, run `openwiz settings history [--json]` to list up to
+ten earlier versions, newest first. Each entry has the time, the source of
+the change, and the paths that changed from the preceding retained version.
+The path list is empty when the preceding version is unavailable.
+
+On the owner's request, run
+`openwiz settings undo [<n>] --by <settings tab|Wiz chat> [--json]`.
+For example, `openwiz settings undo 3 --by 'Wiz chat' --json` restores the
+values from three versions back as a new version. The default is one version
+back. Undo can itself be undone. A request beyond the retained history exits
+5 and leaves the settings file unchanged. See the
+[settings command contract](../contracts/settings-cli.v1.md) for JSON answers.
