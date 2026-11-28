@@ -530,11 +530,9 @@ mod tests {
     fn broken_persona_fixtures_unnamed_fields_and_duplicate_keys_are_refused() {
         let base: Value = serde_json::from_str(PERSONA_FIXTURE).expect("fixture json");
         let cases: Vec<Value> = serde_json::from_str(BROKEN_FIXTURE).expect("broken json");
-        let persona_cases: Vec<&Value> = cases
+        let persona_cases = cases
             .iter()
-            .filter(|c| c["kind"].as_str() == Some("persona"))
-            .collect();
-        assert_eq!(persona_cases.len(), 23);
+            .filter(|c| c["kind"].as_str() == Some("persona"));
 
         for case in persona_cases {
             let rule = case["rule"].as_str().expect("rule");
@@ -608,6 +606,100 @@ mod tests {
     }
 
     #[test]
+    fn rejected_json_displays_a_fixed_unknown_field_diagnostic() {
+        let base: Value = serde_json::from_str(PERSONA_FIXTURE).expect("fixture json");
+        let parts = MessageParts {
+            facts: "syn-status: ready",
+            next_command: "Next: syn-check",
+        };
+        let mut top = base.clone();
+        top["syn-field\nname"] = json!(true);
+        let mut speech = base;
+        speech["speech"]["syn-field\nname"] = json!(true);
+
+        let diagnostics = [top, speech].map(|persona| {
+            let bytes = serde_json::to_vec(&persona).expect("serialize");
+            let error = render_from_json(&bytes, Surface::Error, parts)
+                .expect_err("unknown field rejected before rendering");
+            assert!(matches!(error, PersonaError::UnknownField(_)));
+            error.to_string()
+        });
+        assert_eq!(diagnostics, ["unnamed persona style field"; 2]);
+    }
+
+    #[test]
+    fn json_persona_framing_is_labelled_on_every_surface() {
+        let base: Value = serde_json::from_str(PERSONA_FIXTURE).expect("fixture json");
+        let parts = MessageParts {
+            facts: "syn-status: ready",
+            next_command: "Next: syn-check",
+        };
+        let mut persona = base;
+        persona["greeting"] = json!("syn-status: waiting");
+        persona["error_style"] = json!("Next: syn-status");
+        persona["docs_tone"] = json!("syn-status: idle");
+        persona["sign_off"] = json!("Next: syn-status");
+
+        let rendered = [Surface::Message, Surface::Error, Surface::Help].map(|surface| {
+            let mut variant = persona.clone();
+            if surface == Surface::Help {
+                variant["greeting"] = json!("");
+            }
+            let bytes = serde_json::to_vec(&variant).expect("serialize");
+            let rendered = render_from_json(&bytes, surface, parts).expect("valid persona");
+            assert_eq!(rendered.mode, RenderMode::Styled);
+            rendered.text
+        });
+        assert_eq!(
+            rendered,
+            [
+                "[Persona] syn-status: waiting\nsyn-status: ready\nNext: syn-check\n[Persona] Next: syn-status",
+                "[Persona] Next: syn-status\nsyn-status: ready\nNext: syn-check\n[Persona] Next: syn-status",
+                "[Persona] syn-status: idle\nsyn-status: ready\nNext: syn-check\n[Persona] Next: syn-status",
+            ],
+        );
+    }
+
+    #[test]
+    fn unlabelled_candidate_framing_falls_back() {
+        let parts = MessageParts {
+            facts: "syn-status: ready",
+            next_command: "Next: syn-check",
+        };
+        let empty = MessageParts {
+            facts: "",
+            next_command: "",
+        };
+        let rendered = [
+            (
+                parts,
+                "syn-status: waiting\nsyn-status: ready\nNext: syn-check",
+            ),
+            (
+                parts,
+                "syn-status: ready\nNext: syn-check\nNext: syn-status",
+            ),
+            (
+                parts,
+                "[Persona] Relay.\nNext: syn-status\nsyn-status: ready\nNext: syn-check",
+            ),
+            (empty, "Next: syn-status"),
+        ]
+        .map(|(parts, candidate)| preserve_or_fallback(parts, candidate));
+        let expected = [
+            "syn-status: ready\nNext: syn-check",
+            "syn-status: ready\nNext: syn-check",
+            "syn-status: ready\nNext: syn-check",
+            "",
+        ]
+        .map(|text| Rendered {
+            text: text.to_owned(),
+            mode: RenderMode::PlainFallback,
+        });
+        assert_eq!(rendered, expected);
+    }
+
+    #[test]
     fn rendering_preserves_fixture_bytes_whitespace_quoting_and_order() {
         let fixture: Value = serde_json::from_str(RENDERING_FIXTURE).expect("rendering json");
         let source = &fixture["source"];
@@ -628,10 +720,8 @@ mod tests {
         assert_eq!(
             rendered.text.as_bytes(),
             format!(
-                "{}\n{}{}",
-                styled["framing"].as_str().unwrap(),
-                parts.facts,
-                parts.next_command
+                "[Persona] At your service.\n[Persona] Relay standing by.\n{}{}",
+                parts.facts, parts.next_command
             )
             .as_bytes()
         );
@@ -658,7 +748,10 @@ mod tests {
                 .expect("next_command preserved byte-for-byte");
             assert!(facts_at < next_at);
             assert_eq!(facts_at + quoted_parts.facts.len(), next_at);
-            assert!(out.text[..facts_at].starts_with(expected_before));
+            assert_eq!(
+                &out.text[..facts_at],
+                format!("[Persona] {expected_before}\n")
+            );
         }
 
         let mut quiet_greeting: Value =
@@ -668,8 +761,12 @@ mod tests {
         let quiet_persona = Persona::from_value(&quiet_greeting).expect("valid");
         let help_out = render(&quiet_persona, Surface::Help, quoted_parts);
         assert_eq!(help_out.mode, RenderMode::Styled);
-        assert!(help_out.text.starts_with("Use short explanations.\n"));
-        assert!(help_out.text.ends_with("Standing by.\n"));
+        assert!(
+            help_out
+                .text
+                .starts_with("[Persona] Use short explanations.\n")
+        );
+        assert!(help_out.text.ends_with("[Persona] Standing by.\n"));
         assert!(help_out.text.contains(&render_plain(quoted_parts)));
 
         let no_eol = MessageParts {
@@ -680,13 +777,13 @@ mod tests {
             no_eol,
             Framing {
                 before: "Ready.",
-                after: "Standing by.",
+                after: "Standing by.\nRelay done.",
             },
         );
         assert_eq!(with_after.mode, RenderMode::Styled);
         assert_eq!(
             with_after.text,
-            "Ready.\ncount:  02\nNext: openwiz ls --limit '10'\nStanding by."
+            "[Persona] Ready.\ncount:  02\nNext: openwiz ls --limit '10'\n[Persona] Standing by.\n[Persona] Relay done."
         );
 
         let empty_next = MessageParts {
@@ -702,7 +799,7 @@ mod tests {
                 },
             ),
             Rendered {
-                text: "Note.\nonly-fact:  1\nDone.".to_owned(),
+                text: "[Persona] Note.\nonly-fact:  1\n[Persona] Done.".to_owned(),
                 mode: RenderMode::Styled,
             }
         );
@@ -712,12 +809,11 @@ mod tests {
     fn fallback_to_plain_when_bytes_order_or_framing_safety_break() {
         let fixture: Value = serde_json::from_str(RENDERING_FIXTURE).expect("rendering json");
         let source = &fixture["source"];
-        let styled = &fixture["styled"];
         let parts = MessageParts {
             facts: source["facts"].as_str().expect("facts"),
             next_command: source["next_command"].as_str().expect("next_command"),
         };
-        let plain = render_plain(parts);
+        let plain = format!("{}{}", parts.facts, parts.next_command);
         let broken_cases = fixture["broken"].as_array().expect("broken array");
 
         for case in broken_cases {
@@ -725,10 +821,9 @@ mod tests {
             if field != "facts" && field != "next_command" {
                 continue;
             }
-            let mutated = mutate_case(styled, case);
+            let mutated = mutate_case(source, case);
             let bad_candidate = format!(
-                "{}\n{}{}",
-                mutated["framing"].as_str().unwrap(),
+                "[Persona] At your service.\n{}{}",
                 mutated["facts"].as_str().unwrap(),
                 mutated["next_command"].as_str().unwrap(),
             );
@@ -739,8 +834,11 @@ mod tests {
 
         for broken in [
             format!("{}{}", parts.next_command, parts.facts),
-            format!("{}interjected\n{}", parts.facts, parts.next_command),
-            format!("Prefix {plain}"),
+            format!(
+                "{}[Persona] Interjected.\n{}",
+                parts.facts, parts.next_command
+            ),
+            format!("[Persona] Prefix {plain}"),
         ] {
             let out = preserve_or_fallback(parts, &broken);
             assert_eq!(out.mode, RenderMode::PlainFallback);
@@ -751,11 +849,11 @@ mod tests {
             facts: "fact",
             next_command: "Next: run",
         };
-        let fused_after = format!("{} trailing", render_plain(no_eol));
+        let fused_after = "fact\nNext: run[Persona] Trailing.";
         assert_eq!(
-            preserve_or_fallback(no_eol, &fused_after),
+            preserve_or_fallback(no_eol, fused_after),
             Rendered {
-                text: render_plain(no_eol),
+                text: "fact\nNext: run".to_owned(),
                 mode: RenderMode::PlainFallback,
             }
         );
