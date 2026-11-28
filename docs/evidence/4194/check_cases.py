@@ -1,13 +1,3 @@
-"""Evidence runner for #4194: eval.py's offline `check` (case form, privacy
-scan, every control scored by the real scorer, coverage, provenance) on the
-working tree's cases, with the shipped skill list and skill files read from a
-WizSkills checkout. eval.py check itself stops at HEAD because the skills moved
-to WizSkills (tools/skills-eval/README.md).
-
-Usage: OPENWIZ_PRIVACY_LITERALS=<file> python3 -I check_cases.py REPO WIZSKILLS CASE_ID SKILL CATEGORY
-
-Prints every problem. Exits 0 only when CASE_ID was loaded, no problem names
-it, its provenance row matches, and SKILL has a CATEGORY case."""
 import sys
 from pathlib import Path
 
