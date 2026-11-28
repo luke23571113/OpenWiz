@@ -21,6 +21,7 @@ const PERSONA_FIELDS: [&str; 12] = [
     "speech",
 ];
 const SPEECH_FIELDS: [&str; 2] = ["voice_id", "pace"];
+const FRAMING_PREFIX: &str = "[Persona] ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
@@ -221,7 +222,7 @@ impl fmt::Display for PersonaError {
             Self::InvalidJson(err) => write!(f, "invalid persona JSON: {err}"),
             Self::NotAnObject(field) => write!(f, "{field} must be a JSON object"),
             Self::MissingField(field) => write!(f, "missing required persona field {field}"),
-            Self::UnknownField(field) => write!(f, "unnamed persona style field {field}"),
+            Self::UnknownField(_) => f.write_str("unnamed persona style field"),
             Self::InvalidField { field, reason } => {
                 write!(f, "invalid persona field {field}: {reason}")
             }
@@ -244,15 +245,15 @@ pub fn render_plain(parts: MessageParts<'_>) -> String {
 pub fn preserve_or_fallback(parts: MessageParts<'_>, candidate: &str) -> Rendered {
     let plain = render_plain(parts);
     let preserved = if plain.is_empty() {
-        is_safe_framing(candidate)
+        is_labelled_framing(candidate)
     } else {
         candidate.match_indices(&plain).any(|(start, _)| {
             let before = &candidate[..start];
             let after = &candidate[start + plain.len()..];
             (before.is_empty() || before.ends_with('\n'))
                 && (after.is_empty() || plain.ends_with('\n') || after.starts_with('\n'))
-                && is_safe_framing(before)
-                && is_safe_framing(after)
+                && is_labelled_framing(before)
+                && is_labelled_framing(after)
         })
     };
     if preserved {
@@ -279,17 +280,17 @@ pub fn render_with_framing(parts: MessageParts<'_>, framing: Framing<'_>) -> Ren
     let mut candidate =
         String::with_capacity(framing.before.len() + plain.len() + framing.after.len() + 3);
     if !framing.before.is_empty() {
-        candidate.push_str(framing.before);
+        push_labelled_framing(&mut candidate, framing.before);
         if !framing.before.ends_with('\n') && (!plain.is_empty() || !framing.after.is_empty()) {
             candidate.push('\n');
         }
     }
     candidate.push_str(&plain);
     if !framing.after.is_empty() {
-        if !plain.is_empty() && !plain.ends_with('\n') && !framing.after.starts_with('\n') {
+        if !plain.is_empty() && !plain.ends_with('\n') {
             candidate.push('\n');
         }
-        candidate.push_str(framing.after);
+        push_labelled_framing(&mut candidate, framing.after);
         if plain.ends_with('\n') && !framing.after.ends_with('\n') {
             candidate.push('\n');
         }
@@ -437,6 +438,20 @@ fn is_valid_voice_id(voice_id: &str) -> bool {
     let mut bytes = voice_id.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn push_labelled_framing(out: &mut String, text: &str) {
+    for line in text.split_inclusive('\n') {
+        out.push_str(FRAMING_PREFIX);
+        out.push_str(line);
+    }
+}
+
+fn is_labelled_framing(text: &str) -> bool {
+    is_safe_framing(text)
+        && text
+            .lines()
+            .all(|line| line.is_empty() || line.starts_with(FRAMING_PREFIX))
 }
 
 fn is_safe_framing(text: &str) -> bool {
