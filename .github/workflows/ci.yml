@@ -14,7 +14,6 @@ on:
   merge_group:
     types: [checks_requested]
     branches: [main]
-  # Main warms the Cargo caches after the merge queue has tested the change.
   push:
     branches: [main, 'release-*']
 
@@ -122,8 +121,6 @@ jobs:
             target
           key: cargo-rust-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
 
-  # The kernel kits, the installers, the release package and the GitHub App's
-  # Python proofs, in up to four parts.
   release:
     needs: plan
     if: ${{ fromJSON(needs.plan.outputs.selection).parts[0] != null }}
@@ -316,7 +313,6 @@ jobs:
               python3 -I tools/line-budget/check.py --total HEAD ;;
           esac
 
-  # The required check accepts only the skips selected by the planner or event.
   ci:
     needs: [plan, lint, rust, release, owned-paths, line-budget]
     if: ${{ always() }}

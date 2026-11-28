@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Select suites using the changed paths in the exact tree CI will test."""
-
 import argparse
 from fnmatch import fnmatchcase
 import json
@@ -77,7 +75,7 @@ def make_plan(event, branch, paths):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser()
     parser.add_argument("event")
     parser.add_argument("branch")
     parser.add_argument("paths", nargs="*", help="sample diff; defaults to HEAD^1..HEAD")
