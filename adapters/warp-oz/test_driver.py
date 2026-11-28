@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -21,8 +22,6 @@ START = {'repository': 'example/site', 'ticket': 7, 'skill': 'build-ticket', 'ha
 RUNS = '/api/v1/agent/runs'
 REFUSAL = ("this host can't set effort: remove the effort for this harness in your Models table or Roster to run it "
            "at the host's default")
-UNCERTAIN_CREATE = ('look in Warp for a new run on this ticket and cancel it there (or keep it and track it by hand), '
-                    'then start again: retrying now can start a second run')
 LOGINS = {'OPENWIZ_WARP_CLAUDE_LOGIN': 'SYN_CLAUDE_LOGIN', 'OPENWIZ_WARP_CODEX_LOGIN': 'SYN_CODEX_LOGIN'}
 
 
@@ -65,6 +64,10 @@ class Driver(unittest.TestCase):
         self.assertIsNone(kit.invalid(out, schema['commands'][cmd]['output'] if p.returncode == 0 else schema['error']))
         self.assertNotIn(self.key, p.stdout + p.stderr)
         return p.returncode, out
+
+    def reconcile(self, out):
+        self.assertRegex(out['next'], r'remove unknown-start-[0-9a-f]{16} from ')
+        os.remove(os.path.join(self.env['OPENWIZ_WARP_OZ_STATE'], re.search(r'unknown-start-\w+', out['next'])[0]))
 
     def test_kit_passes_all_five_with_its_key_check(self):
         p = subprocess.run([sys.executable, '-I', os.path.join(KIT, 'kit.py'), '--driver', DRIVER, '--repo',
@@ -159,6 +162,8 @@ class Driver(unittest.TestCase):
                 code, out = self.call('start', START)
                 self.assertEqual(code, 1, out)
                 self.assertNotIn('Synthetic', json.dumps(out))
+                if answer['status'] == 200:
+                    self.reconcile(out)
         state = self.env['OPENWIZ_WARP_OZ_STATE']
         self.assertEqual(os.listdir(state) if os.path.isdir(state) else [], [], 'a refused start left a run')
         self.fault({})
@@ -244,16 +249,25 @@ class Driver(unittest.TestCase):
                 self.assertEqual(code, 1, out)
                 self.assertIn(run, out['error'])
                 self.assertIn(said, out['error'])
+                if said == 'could not cancel':
+                    before = len(self.calls())
+                    self.assertEqual(self.call('start', START)[0], 1)
+                    self.assertEqual(len(self.calls()), before, 'a start after an uncancelled run reached Warp')
+                    self.reconcile(out)
 
-    def test_an_uncertain_create_is_never_retried_and_a_confirmed_refusal_is_told_apart(self):
+    def test_an_uncertain_create_blocks_that_tickets_starts_until_reconciled_and_a_refusal_does_not(self):
         for fault in ({'drop': True}, {'status': 503, 'body': {}}, {'status': 408, 'body': {}},
                       {'status': 200, 'body': {'state': 'QUEUED'}}):
             with self.subTest(fault=fault):
                 self.fault({'POST create': fault})
-                code, out = self.call('start', START)
+                before = len(self.calls())
+                (code, out), again, third = [self.call('start', START) for _ in range(3)]
                 self.assertEqual(code, 1, out)
                 self.assertIn('outcome is unknown', out['error'])
-                self.assertEqual(out['next'], UNCERTAIN_CREATE)
+                self.assertEqual(len(self.calls()), before + 1, 'a retried start reached Warp again')
+                self.assertEqual((again, again[0], again[1]['next']), (third, 1, out['next']))
+                self.assertIn('nothing was sent', again[1]['error'])
+                self.reconcile(out)
         with open(self.tracker) as f:
             self.assertEqual(len(json.load(f)['comments']), 1, 'the dropped create never ran on the fake host')
         self.fault({'POST create': {'status': 422, 'body': {}}})
@@ -309,7 +323,7 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(self.calls()), before)
 
     def test_a_credential_shaped_model_is_refused_before_start(self):
-        for shape, model in (('bearer', 'Bearer synthetic-value'),
+        for shape, model in (('bearer', 'Bearer' + ' synthetic-value'),
                              ('credential field', 'token: synthetic-value'),
                              ('qualified token', 'example/' + 'ghp_' + 'Synthetic0' * 3)):
             with self.subTest(shape=shape):
@@ -320,6 +334,18 @@ class Driver(unittest.TestCase):
                     'error': 'the model looks like a credential',
                     'next': 'choose a model id for this harness and keep credentials out of the request',
                 }))
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(os.path.exists(self.env['OPENWIZ_WARP_OZ_STATE']))
+
+    def test_a_credential_shaped_login_name_or_environment_is_refused_before_start(self):
+        for value in ('ghp_' + 'Synthetic0' * 3, 'sk' + '-' + 'synthetic0' * 2, 'AKIA' + 'SYNTHETIC0123456'):
+            for request, variable in ((START, 'OPENWIZ_WARP_CLAUDE_LOGIN'), (START, 'OPENWIZ_WARP_ENVIRONMENT'),
+                                      (dict(START, harness='codex'), 'OPENWIZ_WARP_CODEX_LOGIN')):
+                with self.subTest(value=value, variable=variable):
+                    self.assertIsNotNone(kit.SHAPES.search(value))
+                    code, out = self.call('start', request, **{variable: value})
+                    self.assertEqual((code, out.get('error')), (1, variable + ' looks like a credential'))
+                    self.assertNotIn(value, json.dumps(out))
         self.assertEqual(self.calls(), [])
         self.assertFalse(os.path.exists(self.env['OPENWIZ_WARP_OZ_STATE']))
 
