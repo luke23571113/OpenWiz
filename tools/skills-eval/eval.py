@@ -198,7 +198,7 @@ def ledger_problems(ledger, pin, read, referenced, earlier):
     errs += [f'{n}: {PLUGIN} lists it, but skills/{n}/SKILL.md is not at {at}' for n in sorted(listed - here)]
     for n, row in sorted(rows.items()):
         status = row.get('status') if isinstance(row, dict) else None
-        if status not in ROW_KEYS:
+        if not isinstance(status, str) or status not in ROW_KEYS:
             errs.append(f'{n}: status must be one of {sorted(ROW_KEYS)}')
             continue
         if sorted(row) != ROW_KEYS[status]:
