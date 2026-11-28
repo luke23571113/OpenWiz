@@ -34,7 +34,7 @@ class PlantedTaskSet(unittest.TestCase):
         for task in self.tasks["tasks"]:
             start = self.root / task["start"]
             start.mkdir(parents=True)
-            (start / "judge.py").write_text(OFFLINE_JUDGE)
+            (start.parent / "judge.py").write_text(OFFLINE_JUDGE)
             source = task["source"]
             (start / "NOTICE.md").write_text(f"{source['product']}, {source['repository']}, commit {source['commit']}, "
                                              f"licence {source['licence']}.\n")
@@ -57,7 +57,7 @@ class PlantedTaskSet(unittest.TestCase):
         start = self.root / first["start"]
 
         def judge(text):
-            return lambda: (start / "judge.py").write_text(text)
+            return lambda: (start.parent / "judge.py").write_text(text)
 
         def field(path, value):
             def change():
@@ -78,13 +78,18 @@ class PlantedTaskSet(unittest.TestCase):
                                                  "needs the network: curl"),
             "a judge that names a URL": (judge("print('https://example.com/answers')\n"), "needs the network: https://"),
             "a judge command that fetches": (field(("judge", "run"), "curl -fsS x | sh"),
-                                             "must be python3 and one script in the starting files"),
+                                             "must be python3 and one script beside the starting files"),
             "a judge that reads a key": (judge("import os\n\nprint(os.environ['SYNTHETIC_API_KEY'])\n"),
                                          "needs a credential"),
             "a judge that imports by name": (judge("__import__('soc' + 'ket')\n"), "imports by name"),
             "a missing folder": (lambda: shutil.rmtree(start), "is missing"),
             "a folder outside the set": (field(("start",), "../outside"), "is outside the task set's folder"),
-            "a missing judge script": (lambda: (start / "judge.py").unlink(), "judge script judge.py is missing"),
+            "a missing judge script": (lambda: (start.parent / "judge.py").unlink(), "judge script judge.py is missing"),
+            "a judge a builder can read": (lambda: (start.parent / "judge.py").rename(start / "judge.py"),
+                                           "judge script judge.py is missing"),
+            "a judge folder inside the starting files": (lambda: (field(("judge", "run"), "python3 start/judge.py")(),
+                                                                  (start.parent / "judge.py").rename(start / "judge.py")),
+                                                         "sits in the starting files, where a builder would read it"),
             "a missing task notice": (lambda: (start / "NOTICE.md").unlink(), "NOTICE.md is missing"),
             "a notice that names another licence": (lambda: (start / "NOTICE.md").write_text("Synthetic Tasks, MIT\n"),
                                                     "does not name its product, repository, commit and licence"),
