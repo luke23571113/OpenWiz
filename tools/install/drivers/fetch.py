@@ -924,12 +924,12 @@ def add(name, root, build, commit, answer, client):
                       "use the build's copy; nothing was downloaded")
     kit = build_kit(build)
     checked = prepare(package, publisher, kind, client, kit['kernel/driver-kit/schema.json'], date, key_host)
-    refuse_key_host_clash(checked, kit, saved_key_hosts(root))
+    refuse_key_host_clash(checked, kit, saved_key_hosts(root, replacing=name))
     gate(checked, answer, False)
     return place(root, kit, checked)
 
 
-def saved_key_hosts(root):
+def saved_key_hosts(root, replacing=None):
     drivers = root / 'drivers'
     if not drivers.exists() and not drivers.is_symlink():
         return {}
@@ -940,7 +940,7 @@ def saved_key_hosts(root):
     saved = {}
     for child in sorted(drivers.iterdir(), key=lambda item: item.name):
         path = child / KEY_HOST_FILE
-        if child.name.startswith('.') or child.is_symlink() or not child.is_dir():
+        if child.name.startswith('.') or child.is_symlink() or not child.is_dir() or child.name == replacing:
             continue
         if not path.exists() and not path.is_symlink():
             continue
