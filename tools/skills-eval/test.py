@@ -373,8 +373,11 @@ class Ledger(unittest.TestCase):
                 self.assertEqual(self.problems(ledger), ['ledger.json is not an openwiz.skills-eval.ledger.v1 object'])
         rows = dict(self.ws.rows(), beta={'status': 'shipped', 'note': 'x'})
         self.assertIn("beta: a shipped row has exactly the keys ['status']", self.problems(self.ws.ledger(rows)))
-        rows = dict(self.ws.rows(), beta={'status': 'retired'})
-        self.assertTrue([p for p in self.problems(self.ws.ledger(rows)) if p.startswith('beta: status')])
+        for status in ('retired', ['shipped'], {'shipped': True}):
+            with self.subTest(status=status):
+                rows = dict(self.ws.rows(), beta={'status': status})
+                self.assertEqual(self.problems(self.ws.ledger(rows)),
+                                 ["beta: status must be one of ['branch-only', 'historical-only', 'observed-used', 'shipped']"])
 
     def test_coverage_lists_every_row_and_every_unledgered_skill(self):
         rows = self.ws.rows()
