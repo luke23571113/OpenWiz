@@ -9,9 +9,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -21,8 +22,9 @@ use openwiz_cli::ghost::context::ContextStore;
 use openwiz_cli::ghost::engine::GhostEngine;
 use openwiz_cli::ghost::http::{bind_loopback, serve_with_shutdown};
 use openwiz_cli::ghost::pairing::PairingStore;
-use openwiz_cli::ghost::protocol::{ContextPack, Outcome};
+use openwiz_cli::ghost::protocol::{ContextPack, Outcome, Surface};
 use openwiz_cli::ghost::stdio::run_stdio;
+use openwiz_cli::ghost::{Sources, run_with_sources};
 use serde_json::{Value, json};
 
 fn read_json(rel: &str) -> Value {
@@ -517,12 +519,588 @@ fn recall_answers_under_5ms_per_call_on_fixtures() {
     }
 }
 
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "openwiz-ghost-engine-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("make scratch dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn private_dir(&self, rel: &str) -> PathBuf {
+        let dir = self.0.join(rel);
+        fs::create_dir_all(&dir).expect("make private dir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        dir
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn synthetic_issue(number: u64, title: &str) -> Value {
+    json!({
+        "number": number, "id": format!("I_t_{number}"), "title": title, "state": "OPEN",
+        "milestone": null, "labels": [], "body": "Synthetic ticket.",
+        "subIssues": {"nodes": [], "totalCount": 0}, "blockedBy": {"nodes": [], "totalCount": 0}
+    })
+}
+
+enum Step {
+    Send(String),
+    Do(Box<dyn FnMut()>),
+}
+
+struct Script {
+    steps: std::collections::VecDeque<Step>,
+    pending: Vec<u8>,
+}
+
+impl Read for Script {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.pending.is_empty() {
+            match self.steps.pop_front() {
+                None => return Ok(0),
+                Some(Step::Do(mut action)) => action(),
+                Some(Step::Send(line)) => self.pending = format!("{line}\n").into_bytes(),
+            }
+        }
+        let n = buf.len().min(self.pending.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        Ok(n)
+    }
+}
+
+struct CliHome {
+    sources: Sources,
+    steps: Vec<Step>,
+}
+
+impl CliHome {
+    fn new(home: &Scratch, glossary: Option<&str>, issues: &[Value]) -> Self {
+        let checkout = home.private_dir("checkout");
+        let state = home.private_dir("state");
+        fs::write(
+            home.path().join("issues.json"),
+            Value::from(issues.to_vec()).to_string(),
+        )
+        .expect("write issues");
+        let gh = home.path().join("gh");
+        fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{root}/gh-calls.log'\nexec cat '{root}/issues.json'\n",
+                root = home.path().display()
+            ),
+        )
+        .expect("write fake gh");
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).expect("chmod gh");
+        if let Some(text) = glossary {
+            fs::write(checkout.join("GLOSSARY.md"), text).expect("write glossary");
+        }
+        Self {
+            sources: Sources {
+                state_dir: Some(state),
+                checkout,
+                gh,
+            },
+            steps: Vec::new(),
+        }
+    }
+
+    fn call(&mut self, route: &str, body: Value) {
+        let id = format!("r{}", self.steps.len() + 1);
+        self.steps.push(Step::Send(
+            json!({"id": id, "route": route, "body": body}).to_string(),
+        ));
+    }
+
+    fn then(&mut self, action: impl FnMut() + 'static) {
+        self.steps.push(Step::Do(Box::new(action)));
+    }
+
+    fn run(self) -> Vec<Value> {
+        let mut input = BufReader::new(Script {
+            steps: self.steps.into_iter().collect(),
+            pending: Vec::new(),
+        });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let args: Vec<OsString> = vec!["--stdio".into()];
+        let code = run_with_sources(&args, &self.sources, &mut input, &mut out, &mut err);
+        assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
+        String::from_utf8(out)
+            .expect("UTF-8 output")
+            .lines()
+            .map(|line| {
+                let reply: Value = serde_json::from_str(line).expect("stdio reply is JSON");
+                assert_eq!(reply["status"], json!(200), "reply {reply}");
+                reply["body"].clone()
+            })
+            .collect()
+    }
+}
+
+fn gh_calls(root: &Path) -> usize {
+    fs::read_to_string(root.join("gh-calls.log"))
+        .map(|t| t.lines().count())
+        .unwrap_or(0)
+}
+
+fn ticket_numbers(ctx: &Value) -> Vec<u64> {
+    ctx["pack"]["open_work"]["tickets"]
+        .as_array()
+        .expect("tickets array")
+        .iter()
+        .map(|t| t["number"].as_u64().expect("ticket number"))
+        .collect()
+}
+
+fn turn(role: &str, text: &str) -> Value {
+    json!({"role": role, "text": text, "asks_user": false})
+}
+
 #[test]
-fn pair_cli_prints_one_time_code() {
-    let args: Vec<OsString> = ["pair", "--json"].iter().map(OsString::from).collect();
+fn cli_stdio_rereads_records_on_a_conversation_event_not_per_complete() {
+    let home = Scratch::new("records");
+    let mut cli = CliHome::new(&home, None, &[synthetic_issue(101, "magic-link sign-in")]);
+    cli.call("context", json!({}));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (root, seen) = (home.path().to_path_buf(), Arc::clone(&calls));
+    cli.then(move || {
+        seen.lock().unwrap().push(gh_calls(&root));
+        fs::write(
+            root.join("issues.json"),
+            Value::from(vec![synthetic_issue(102, "seat billing export")]).to_string(),
+        )
+        .unwrap();
+    });
+    for seq in 1..=3 {
+        cli.call(
+            "complete",
+            json!({"session_id": "s1", "surface": "cli", "prefix": "ship ma", "seq": seq}),
+        );
+    }
+    let (root, seen) = (home.path().to_path_buf(), Arc::clone(&calls));
+    cli.then(move || seen.lock().unwrap().push(gh_calls(&root)));
+    cli.call(
+        "turns",
+        json!({"session_id": "s1", "agent": "builder", "turns": [turn("agent", "Ticket 101 merged.")]}),
+    );
+    cli.call("context", json!({}));
+    cli.call(
+        "complete",
+        json!({"session_id": "s1", "surface": "cli", "prefix": "ship seat", "seq": 4}),
+    );
+    let replies = cli.run();
+
+    assert_eq!(ticket_numbers(&replies[0]), vec![101]);
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls[0], calls[1], "complete must not read GitHub");
+    assert_eq!(
+        ticket_numbers(&replies[5]),
+        vec![102],
+        "records were not re-read"
+    );
+    assert_eq!(
+        replies[6]["suggestion"]["full_text"].as_str(),
+        Some("ship seat billing export")
+    );
+}
+
+#[test]
+fn cli_stdio_learns_sent_user_turns_once_and_keeps_them_past_the_window() {
+    let home = Scratch::new("sent");
+    let mut cli = CliHome::new(&home, None, &[]);
+    let phrase = "rebase the quokka branch onto main";
+    let first = json!({"session_id": "s1", "agent": "builder", "turns": [
+        turn("agent", "Anything else?"),
+        turn("user", phrase),
+    ]});
+    cli.call("turns", first.clone());
+    cli.call("turns", first);
+    for n in 1..=3 {
+        cli.call(
+            "turns",
+            json!({"session_id": "s1", "agent": "builder", "turns": [
+                turn("agent", &format!("Step {n} done.")),
+                turn("user", &format!("next step {n}")),
+                turn("agent", &format!("Working on {n}.")),
+            ]}),
+        );
+    }
+    cli.call("context", json!({}));
+    cli.call(
+        "complete",
+        json!({"session_id": "s1", "surface": "cli", "prefix": "rebase the quo", "seq": 1}),
+    );
+    let replies = cli.run();
+
+    let ctx = &replies[5];
+    let turns = ctx["pack"]["conversation"]["turns"].as_array().unwrap();
+    assert!(
+        turns.iter().all(|t| t["text"] != json!(phrase)),
+        "phrase is still in the window: {turns:?}"
+    );
+    let phrases = ctx["pack"]["skill"]["phrases"].as_array().unwrap();
+    assert_eq!(
+        phrases.iter().filter(|p| **p == json!(phrase)).count(),
+        1,
+        "repeat snapshots must count the sent message once: {phrases:?}"
+    );
+    assert_eq!(replies[6]["suggestion"]["full_text"].as_str(), Some(phrase));
+}
+
+#[test]
+fn cli_stdio_reads_bold_glossary_terms_not_section_headings() {
+    let home = Scratch::new("glossary");
+    let glossary = "# Project\n\nWords mean only what they say here.\n\n## Work\n\n\
+                    **Fleet**: the agents building one approved plan graph. _Avoid_: swarm.\n\n\
+                    **Owned paths**: the files a ticket may change.\n\n## People\n\n\
+                    **Builder**: the agent that takes a ticket to a merge.\n";
+    let mut cli = CliHome::new(&home, Some(glossary), &[]);
+    cli.call("context", json!({}));
+    let replies = cli.run();
+    assert_eq!(
+        replies[0]["pack"]["glossary"],
+        json!([
+            {"term": "Fleet", "meaning": "the agents building one approved plan graph. _Avoid_: swarm."},
+            {"term": "Owned paths", "meaning": "the files a ticket may change."},
+            {"term": "Builder", "meaning": "the agent that takes a ticket to a merge."}
+        ])
+    );
+}
+
+fn raw_status_and_code(port: u16, raw: &[u8]) -> (u16, Value) {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect loopback");
+    stream.write_all(raw).expect("write request");
+    stream.flush().expect("flush request");
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).expect("read response");
+    let (head, body) = resp.split_once("\r\n\r\n").expect("HTTP head/body split");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .expect("HTTP status code");
+    (
+        status,
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("non-JSON body: {e}: {body}")),
+    )
+}
+
+#[test]
+fn http_reads_chunked_json_and_refuses_bad_media_type_or_framing() {
+    let srv = TestServer::start(GhostEngine::with_context_pack(
+        ContextPack::empty("ctx-0001"),
+        PairingStore::in_memory(),
+    ));
+    let token = srv.issue_and_pair(None);
+    let head = |extra: &str| {
+        format!(
+            "POST /ghost/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\n{extra}\r\n",
+            srv.port
+        )
+    };
+    let chunked = format!(
+        "{}1\r\n{{\r\n1\r\n}}\r\n0\r\n\r\n",
+        head("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n")
+    );
+    let (st, body) = raw_status_and_code(srv.port, chunked.as_bytes());
+    assert_eq!((st, body["status"].as_str()), (200, Some("ok")), "{body}");
+
+    let with_params = format!(
+        "{}{{}}",
+        head("Content-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n")
+    );
+    let (st, body) = raw_status_and_code(srv.port, with_params.as_bytes());
+    assert_eq!(st, 200, "{body}");
+
+    let refused = |raw: Vec<u8>, want: (u16, &str)| {
+        let (st, body) = raw_status_and_code(srv.port, &raw);
+        assert_eq!(
+            (st, body["refusal"]["code"].as_str()),
+            (want.0, Some(want.1)),
+            "{body}"
+        );
+    };
+    refused(
+        format!(
+            "{}{{}}",
+            head("Content-Type: text/plain\r\nContent-Length: 2\r\n")
+        )
+        .into_bytes(),
+        (400, "invalid_request"),
+    );
+    refused(
+        format!("{}{{}}", head("Content-Length: 2\r\n")).into_bytes(),
+        (400, "invalid_request"),
+    );
+    refused(
+        format!(
+            "{}1\r\n{{\r\n1\r\n}}\r\n0\r\n\r\n",
+            head("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n")
+        )
+        .into_bytes(),
+        (400, "invalid_request"),
+    );
+    refused(
+        format!(
+            "{}{{}}",
+            head("Content-Type: application/json\r\nTransfer-Encoding: gzip\r\n")
+        )
+        .into_bytes(),
+        (400, "invalid_request"),
+    );
+    refused(
+        format!(
+            "{}zz\r\n{{}}\r\n0\r\n\r\n",
+            head("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n")
+        )
+        .into_bytes(),
+        (400, "invalid_request"),
+    );
+    let mut big =
+        head("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n").into_bytes();
+    let piece = vec![b' '; 64 * 1024];
+    for _ in 0..17 {
+        big.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        big.extend_from_slice(&piece);
+        big.extend_from_slice(b"\r\n");
+    }
+    big.extend_from_slice(b"0\r\n\r\n");
+    refused(big, (413, "payload_too_large"));
+}
+
+#[test]
+fn pairing_store_transactions_hold_across_separate_store_handles() {
+    let home = Scratch::new("pair-lock");
+    let state = home.private_dir("state");
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            let (state, codes) = (state.clone(), Arc::clone(&codes));
+            thread::spawn(move || {
+                for _ in 0..15 {
+                    let mut store = PairingStore::open(&state).expect("open store");
+                    let code = store.issue_code().expect("issue code");
+                    codes.lock().unwrap().push(code);
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let codes = codes.lock().unwrap().clone();
+    assert_eq!(codes.len(), 120);
+
+    let tokens = Arc::new(Mutex::new(Vec::new()));
+    let workers: Vec<_> = codes
+        .chunks(15)
+        .map(|chunk| {
+            let (state, tokens, chunk) = (state.clone(), Arc::clone(&tokens), chunk.to_vec());
+            thread::spawn(move || {
+                for code in chunk {
+                    let mut store = PairingStore::open(&state).expect("open store");
+                    let token = store
+                        .exchange_code(&code, Surface::Cli)
+                        .expect("exchange")
+                        .unwrap_or_else(|| panic!("issued code {code} was lost"));
+                    tokens.lock().unwrap().push(token);
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let mut check = PairingStore::open(&state).expect("open store");
+    for token in tokens.lock().unwrap().iter() {
+        assert!(check.verify_token(token), "issued credential was discarded");
+    }
+
+    let code = check.issue_code().expect("issue code");
+    let gate = Arc::new(Barrier::new(8));
+    let winners: Vec<Option<String>> = (0..8)
+        .map(|_| {
+            let (state, gate, code) = (state.clone(), Arc::clone(&gate), code.clone());
+            thread::spawn(move || {
+                let mut store = PairingStore::open(&state).expect("open store");
+                gate.wait();
+                store.exchange_code(&code, Surface::Cli).expect("exchange")
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|w| w.join().unwrap())
+        .collect();
+    assert_eq!(
+        winners.iter().filter(|t| t.is_some()).count(),
+        1,
+        "a one-time code was exchanged more than once"
+    );
+}
+
+#[test]
+fn pairing_verification_refuses_when_the_store_is_gone_or_untrusted() {
+    let home = Scratch::new("pair-verify");
+    let state = home.private_dir("state");
+    let mut store = PairingStore::open(&state).expect("open store");
+    let code = store.issue_code().unwrap();
+    let token = store.exchange_code(&code, Surface::Cli).unwrap().unwrap();
+    assert!(store.verify_token(&token));
+    let file = state.join("ghost").join("pairing.json");
+    let saved = fs::read(&file).unwrap();
+
+    fs::remove_file(&file).unwrap();
+    assert!(!store.verify_token(&token), "removed store still verifies");
+
+    fs::write(&file, &saved).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(store.verify_token(&token), "restored store should verify");
+
+    fs::write(&file, b"{not json").unwrap();
+    assert!(
+        !store.verify_token(&token),
+        "unparseable store still verifies"
+    );
+
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(
+        !store.verify_token(&token),
+        "unreadable store still verifies"
+    );
+}
+
+#[test]
+fn pairing_refuses_to_issue_without_secure_randomness() {
+    let home = Scratch::new("pair-entropy");
+    let state = home.private_dir("state");
+    let missing = home.path().join("no-random-source");
+    let mut broken = PairingStore::open(&state)
+        .expect("open store")
+        .with_entropy_source(missing.clone());
+    assert!(
+        broken.issue_code().is_err(),
+        "issued a code without entropy"
+    );
+
+    let mut good = PairingStore::open(&state).expect("open store");
+    let code = good.issue_code().unwrap();
+    let mut broken = PairingStore::open(&state)
+        .expect("open store")
+        .with_entropy_source(missing);
+    assert!(
+        broken.exchange_code(&code, Surface::Cli).is_err(),
+        "issued a credential without entropy"
+    );
+    assert!(
+        good.exchange_code(&code, Surface::Cli).unwrap().is_some(),
+        "a failed exchange consumed the code"
+    );
+}
+
+fn cli_pair(state: &Path) -> (i32, String) {
+    let sources = Sources {
+        state_dir: Some(state.to_path_buf()),
+        checkout: state.to_path_buf(),
+        gh: state.join("no-gh"),
+    };
+    let args: Vec<OsString> = vec!["pair".into(), "--json".into()];
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = openwiz_cli::ghost::run(&args, &mut out, &mut err);
-    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
-    let parsed: Value = serde_json::from_slice(&out).expect("valid JSON");
-    assert!(parsed["code"].as_str().is_some_and(|c| !c.is_empty()));
+    let code = run_with_sources(&args, &sources, &mut std::io::empty(), &mut out, &mut err);
+    (code, String::from_utf8_lossy(&out).into_owned())
+}
+
+#[test]
+fn pair_cli_writes_a_private_store_and_its_code_exchanges_once() {
+    let home = Scratch::new("pair-cli");
+    let state = home.private_dir("state");
+    let (code, stdout) = cli_pair(&state);
+    assert_eq!(code, 0, "stdout={stdout}");
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let issued = parsed["code"].as_str().expect("code").to_owned();
+    let file = state.join("ghost").join("pairing.json");
+    let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let mut store = PairingStore::open(&state).unwrap();
+    assert!(
+        store
+            .exchange_code(&issued, Surface::Cli)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .exchange_code(&issued, Surface::Cli)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn pair_cli_refuses_repository_and_open_state_paths() {
+    let home = Scratch::new("pair-guard");
+    let repo = home.private_dir("repo");
+    fs::create_dir(repo.join(".git")).unwrap();
+    let in_repo = home.private_dir("repo/state");
+    let (code, _) = cli_pair(&in_repo);
+    assert_ne!(code, 0, "paired into a repository");
+    assert!(!in_repo.join("ghost").join("pairing.json").exists());
+
+    let open_dir = home.private_dir("open");
+    fs::create_dir(open_dir.join("ghost")).unwrap();
+    fs::set_permissions(open_dir.join("ghost"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, _) = cli_pair(&open_dir);
+    assert_ne!(code, 0, "paired into a directory other users can read");
+    assert!(!open_dir.join("ghost").join("pairing.json").exists());
+
+    let open_file = home.private_dir("file");
+    let ghost = home.private_dir("file/ghost");
+    fs::write(
+        ghost.join("pairing.json"),
+        b"{\"pending_codes\":[],\"tokens\":[]}",
+    )
+    .unwrap();
+    fs::set_permissions(
+        ghost.join("pairing.json"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let (code, _) = cli_pair(&open_file);
+    assert_ne!(code, 0, "paired into a file other users can read");
+    assert_eq!(
+        fs::read(ghost.join("pairing.json")).unwrap(),
+        b"{\"pending_codes\":[],\"tokens\":[]}"
+    );
+
+    let linked = home.private_dir("linked");
+    let ghost = home.private_dir("linked/ghost");
+    let target = home.path().join("elsewhere.json");
+    fs::write(&target, b"{\"pending_codes\":[],\"tokens\":[]}").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&target, ghost.join("pairing.json")).unwrap();
+    let (code, _) = cli_pair(&linked);
+    assert_ne!(code, 0, "paired through a symlink");
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        b"{\"pending_codes\":[],\"tokens\":[]}"
+    );
 }

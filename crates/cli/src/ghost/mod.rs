@@ -8,6 +8,7 @@ pub mod stdio;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use engine::GhostEngine;
@@ -75,8 +76,36 @@ pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     run_with_io(args, &mut locked, out, err)
 }
 
+#[derive(Clone, Debug)]
+pub struct Sources {
+    pub state_dir: Option<PathBuf>,
+    pub checkout: PathBuf,
+    pub gh: PathBuf,
+}
+
+impl Sources {
+    pub fn from_env() -> Self {
+        let var = |name: &str| std::env::var_os(name);
+        Self {
+            state_dir: crate::state::default_state_dir(&var).ok(),
+            checkout: PathBuf::from("."),
+            gh: PathBuf::from(openwiz_adapter_github::PROGRAM),
+        }
+    }
+}
+
 pub fn run_with_io(
     args: &[OsString],
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    run_with_sources(args, &Sources::from_env(), input, out, err)
+}
+
+pub fn run_with_sources(
+    args: &[OsString],
+    sources: &Sources,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -135,9 +164,9 @@ pub fn run_with_io(
     };
 
     match sub {
-        Subcommand::Pair => run_pair(&args[1..], json, out, err),
-        Subcommand::Stdio => run_stdio_cmd(&args[1..], json, input, out, err),
-        Subcommand::Serve => run_serve(&args[1..], json, out, err),
+        Subcommand::Pair => run_pair(&args[1..], sources, json, out, err),
+        Subcommand::Stdio => run_stdio_cmd(&args[1..], sources, json, input, out, err),
+        Subcommand::Serve => run_serve(&args[1..], sources, json, out, err),
         Subcommand::Bench | Subcommand::Forget => {
             let message = format!(
                 "ghost {} is not built yet (see contracts/ghost.v1.md)",
@@ -148,7 +177,13 @@ pub fn run_with_io(
     }
 }
 
-fn run_pair(args: &[OsString], json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn run_pair(
+    args: &[OsString],
+    sources: &Sources,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     for arg in args {
         match arg.to_str() {
             Some("--json") => {}
@@ -175,21 +210,22 @@ fn run_pair(args: &[OsString], json: bool, out: &mut dyn Write, err: &mut dyn Wr
         }
     }
 
-    let mut store = match PairingStore::default_file_path() {
-        Some(path) => match PairingStore::from_file(path) {
-            Ok(s) => s,
-            Err(e) => {
-                return failure(
-                    json,
-                    EXIT_IO,
-                    "io",
-                    &format!("could not open pairing store: {e}"),
-                    out,
-                    err,
-                );
-            }
-        },
-        None => PairingStore::in_memory(),
+    let opened = match &sources.state_dir {
+        Some(dir) => PairingStore::open(dir),
+        None => Err(io::Error::other("no state directory")),
+    };
+    let mut store = match opened {
+        Ok(s) => s,
+        Err(e) => {
+            return failure(
+                json,
+                EXIT_IO,
+                "io",
+                &format!("could not open pairing store: {e}"),
+                out,
+                err,
+            );
+        }
     };
 
     let code = match store.issue_code() {
@@ -220,6 +256,7 @@ fn run_pair(args: &[OsString], json: bool, out: &mut dyn Write, err: &mut dyn Wr
 
 fn run_stdio_cmd(
     args: &[OsString],
+    sources: &Sources,
     json: bool,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
@@ -235,7 +272,7 @@ fn run_stdio_cmd(
             err,
         );
     }
-    let mut engine = GhostEngine::system_default();
+    let mut engine = GhostEngine::for_sources(sources);
     match stdio::run_stdio(&mut engine, input, out) {
         Ok(()) => EXIT_OK,
         Err(e) => failure(
@@ -249,7 +286,13 @@ fn run_stdio_cmd(
     }
 }
 
-fn run_serve(args: &[OsString], json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn run_serve(
+    args: &[OsString],
+    sources: &Sources,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let mut port = DEFAULT_PORT;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -368,7 +411,7 @@ fn run_serve(args: &[OsString], json: bool, out: &mut dyn Write, err: &mut dyn W
         writeln!(out, "openwiz ghost listening on http://{bound}").and_then(|()| out.flush())
     };
 
-    let engine = Arc::new(Mutex::new(GhostEngine::system_default()));
+    let engine = Arc::new(Mutex::new(GhostEngine::for_sources(sources)));
     match http::serve(listener, engine) {
         Ok(()) => EXIT_OK,
         Err(e) => failure(

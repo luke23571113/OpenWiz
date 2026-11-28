@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use super::Sources;
 use super::context::ContextStore;
 use super::pairing::PairingStore;
 use super::protocol::{
@@ -63,11 +64,13 @@ impl GhostEngine {
         Self::new(ContextStore::from_pack(pack), pairing)
     }
 
-    pub fn system_default() -> Self {
-        let pairing = PairingStore::default_file_path()
-            .and_then(|p| PairingStore::from_file(p).ok())
+    pub fn for_sources(sources: &Sources) -> Self {
+        let pairing = sources
+            .state_dir
+            .as_deref()
+            .and_then(|dir| PairingStore::open(dir).ok())
             .unwrap_or_else(PairingStore::in_memory);
-        Self::new(ContextStore::system_default(), pairing)
+        Self::new(ContextStore::for_sources(sources), pairing)
     }
 
     pub fn pairing_mut(&mut self) -> &mut PairingStore {

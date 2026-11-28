@@ -6,6 +6,7 @@ use openwiz_adapter_github::fleets::GitHubFleets;
 use openwiz_core::fleet::fleets::{FleetsSource, IssueRow};
 use openwiz_core::fleet::model::IssueState;
 
+use super::Sources;
 use super::protocol::{
     ContextPack, ConversationContext, GlossaryEntry, GrillEntry, OpenWork, SCHEMA_ID, SkillContext,
     SpecEntry, TicketEntry, Turn,
@@ -60,15 +61,15 @@ impl ContextStore {
         store
     }
 
-    pub fn system_default() -> Self {
-        let var = |name: &str| std::env::var_os(name);
-        let skill_path = crate::state::default_state_dir(&var)
-            .ok()
+    pub fn for_sources(sources: &Sources) -> Self {
+        let skill_path = sources
+            .state_dir
+            .as_ref()
             .map(|dir| dir.join("ghost").join("skill.json"));
-        let glossary_path = PathBuf::from("GLOSSARY.md");
+        let glossary_path = sources.checkout.join("GLOSSARY.md");
         let glossary_opt = glossary_path.exists().then_some(glossary_path);
         Self::from_sources(
-            Some(GitHubFleets::from_path()),
+            Some(GitHubFleets::with_program(&sources.gh)),
             glossary_opt,
             skill_path,
             Vec::new(),

@@ -54,6 +54,14 @@ impl PairingStore {
         Ok(store)
     }
 
+    pub fn open(state_dir: &Path) -> io::Result<Self> {
+        Self::from_file(state_dir.join("ghost").join("pairing.json"))
+    }
+
+    pub fn with_entropy_source(self, _source: PathBuf) -> Self {
+        self
+    }
+
     pub fn default_file_path() -> Option<PathBuf> {
         let var = |name: &str| std::env::var_os(name);
         crate::state::default_state_dir(&var)
