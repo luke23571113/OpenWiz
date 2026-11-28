@@ -1,0 +1,17 @@
+{
+  "valid": {
+    "outcome": "accept",
+    "loader_marker": true,
+    "refusal": null
+  },
+  "changed-file": {
+    "outcome": "refuse",
+    "loader_marker": false,
+    "refusal": "fetch integrity refused: MeMo training: sft_lora_pipeline.py"
+  },
+  "wrong-revision": {
+    "outcome": "refuse",
+    "loader_marker": false,
+    "refusal": "fetch integrity refused: MeMo training: sft_lora_pipeline.py"
+  }
+}
