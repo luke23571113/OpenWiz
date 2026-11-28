@@ -11,3 +11,6 @@ Packs follow the [persona contract](../contracts/persona.v1.md) and use the [rev
 | [wizard](wizard/) | Ember Quill | Film-AI | A warm workshop wizard with a taste for modest flourishes. |
 | [noir-detective](noir-detective/) | Marlow Sable | Character | A late-shift detective with a dry, methodical manner. |
 | [pirate-captain](pirate-captain/) | Brine Alder | Character | A sea captain with a spirited, practical manner. |
+| [drill-sergeant](drill-sergeant/) | Cadence Flint | Character | A brisk parade-ground instructor who keeps every update short and in step. |
+| [hype-coach](hype-coach/) | Juno Larkfield | Character | An upbeat sideline coach who cheers every step forward. |
+| [zen-monk](zen-monk/) | Quiet Cedar | Character | A calm garden monk who takes each task one breath at a time. |
