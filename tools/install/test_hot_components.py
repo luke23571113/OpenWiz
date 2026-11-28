@@ -149,6 +149,18 @@ class HotComponents(unittest.TestCase):
         for path, data in self.config.items():
             self.assertEqual(path.read_bytes(), data, path)
 
+    def test_a_folder_in_the_way_or_a_link_inside_is_refused(self):
+        self.run_action('adopt', 'driver', '0.1.0')
+        (self.root / 'drivers/.openwiz-stage-acme').mkdir(mode=0o700)
+        with self.assertRaisesRegex(install.Refused, 'in the way'):
+            self.run_action('swap', 'driver', '0.1.1')
+        (self.root / 'drivers/.openwiz-stage-acme').rmdir()
+        (self.root / 'drivers/acme/notes').symlink_to(self.settings)
+        before = self.snapshot()
+        with self.assertRaisesRegex(install.Refused, 'holds a link'):
+            self.run_action('swap', 'driver', '0.1.1')
+        self.assertEqual(self.snapshot(), before)
+
     def test_an_unrecorded_component_or_a_clashing_file_is_refused(self):
         before = self.snapshot()
         with self.assertRaisesRegex(install.Refused, 'not recorded'):
