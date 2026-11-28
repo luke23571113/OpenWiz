@@ -279,6 +279,49 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(thread["work"], [])
         self.assertTrue(thread["stopped"])
 
+    def test_stop_retry_preserves_tracker_files_after_failed_read(self):
+        other = self.call("start", {**REQUEST, "ticket": 8})
+        other_thread = self.state_file("runs.json")[other["run"]]["thread"]
+        other_before = self.host()["threads"][other_thread]
+        other_tracker = self.state / "tracker-8.json"
+        other_bytes = other_tracker.read_bytes()
+        obstructions = ("symlink", "hardlink", "invalid JSON", "unrelated tracker")
+        for ticket, obstruction in zip((7, 9, 10, 11), obstructions):
+            with self.subTest(obstruction=obstruction):
+                started = self.call("start", {**REQUEST, "ticket": ticket})
+                self.call("wake", started)
+                thread_id = self.state_file("runs.json")[started["run"]]["thread"]
+                tracker = self.state / f"tracker-{ticket}.json"
+                original = tracker.read_bytes()
+                saved = tracker.rename(tracker.with_suffix(".saved"))
+                if obstruction == "symlink":
+                    tracker.symlink_to(other_tracker)
+                elif obstruction == "hardlink":
+                    os.link(other_tracker, tracker)
+                elif obstruction == "invalid JSON":
+                    tracker.write_bytes(b"synthetic unreadable tracker")
+                else:
+                    tracker.write_bytes(other_bytes)
+                blocked_entry = tracker.lstat().st_ino
+                blocked_bytes = tracker.read_bytes()
+
+                failed = self.call("stop", started, status=1)
+                self.assertIn("termination is unverified", failed["error"])
+                self.assertEqual(tracker.lstat().st_ino, blocked_entry)
+                self.assertEqual(tracker.read_bytes(), blocked_bytes)
+                self.call("wake", started, status=1)
+                partial = self.host()["threads"][thread_id]
+                self.assertEqual((partial["stopped"], partial["queue"], partial["work"]), (True, [], []))
+
+                saved.replace(tracker)
+                original_entry = tracker.stat().st_ino
+                self.assertEqual(self.call("stop", started), {**started, "stopped": True})
+                self.assertEqual(tracker.stat().st_ino, original_entry)
+                self.assertEqual(tracker.read_bytes(), original)
+                self.assertEqual(other_tracker.read_bytes(), other_bytes)
+                self.assertEqual(self.host()["threads"][other_thread], other_before)
+        self.call("stop", other)
+
     def race(self, requests):
         ready = Barrier(len(requests))
 
