@@ -779,22 +779,24 @@ class SetupTests(KeyFixture):
     def test_installation_on_the_repository_owner_must_also_be_the_app_owner(self):
         with fake_github(self.pem) as (endpoint, calls, behavior):
             behavior["app_owner"] = "synthetic-elsewhere"
-            process, line, page, form, manifest = self.start(endpoint)
-            self.assertIs(manifest["public"], False)
-            self.assertEqual(manifest["name"], "OpenWiz synthetic-owner")
-            state = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)["state"][0]
-            with urllib.request.urlopen(manifest["redirect_url"] + "?" + urllib.parse.urlencode(
-                    {"code": "synthetic-code", "state": state})) as response:
-                answer = response.read()
+            operation = self.preview(endpoint)["operation_id"]
+            process = self.run_yes(endpoint, operation)
+            url = self.announced(process)
+            with urllib.request.urlopen(url) as response:
+                page = response.read()
+            link = re.search(rb'href="([^"]+)"', page).group(1).decode().replace("&amp;", "&")
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)["state"][0]
+            base = url.split("/start/")[0]
             with self.assertRaises(urllib.error.HTTPError) as refused:
-                urllib.request.urlopen(manifest["setup_url"] + "?" + urllib.parse.urlencode(
+                urllib.request.urlopen(base + "/installed?" + urllib.parse.urlencode(
                     {"installation_id": "2002", "setup_action": "install", "state": state}))
             self.assertEqual(refused.exception.code, 400)
+            answer = refused.exception.read()
             process.kill()
             stdout, stderr = process.communicate(timeout=10)
         self.assertIsNone(self.setup_state()["app"])
         self.assertNotIn(b"captured", stdout)
-        self.assert_no_key(line, page, answer, stdout, stderr, repr(calls))
+        self.assert_no_key(url, page, answer, stdout, stderr, repr(calls))
 
     def test_failed_exchange_never_echoes_response_or_writes_key(self):
         with fake_github(self.pem) as (endpoint, calls, behavior):
@@ -1136,6 +1138,42 @@ class SetupTests(KeyFixture):
             self.assertEqual(self.preview(endpoint, phase="applied")["operation_id"], self.operation)
             self.assertEqual(len(calls), done)
             self.assertEqual(len(self.setup_state()["operations"]), 1)
+
+    def test_conversion_owned_by_another_account_saves_no_key(self):
+        with fake_github(self.pem) as (endpoint, calls, behavior):
+            behavior["app_owner"] = "synthetic-elsewhere"
+            process, line, page, form, manifest = self.start(endpoint)
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)["state"][0]
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(manifest["redirect_url"] + "?" + urllib.parse.urlencode(
+                    {"code": "synthetic-code", "state": state}))
+            self.assertEqual(refused.exception.code, 403)
+            answer = refused.exception.read()
+            stdout, stderr = process.communicate(timeout=10)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertFalse(self.key.exists(), "foreign App key must not be saved")
+            self.assertFalse(self.config.exists(), "foreign App config must not be saved")
+            self.assertIsNone(self.setup_state()["app"])
+            self.assertNotIn(b"installations/new", answer + stdout)
+            self.assert_no_key(line, page, answer, stdout, stderr)
+
+    def test_installation_on_all_repositories_is_refused(self):
+        with fake_github(self.pem) as (endpoint, _calls, behavior):
+            behavior["selection"] = "all"
+            process, line, page, form, manifest = self.start(endpoint)
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(form.action).query)["state"][0]
+            urllib.request.urlopen(manifest["redirect_url"] + "?" + urllib.parse.urlencode(
+                {"code": "synthetic-code", "state": state})).read()
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(manifest["setup_url"] + "?" + urllib.parse.urlencode(
+                    {"installation_id": "2002", "setup_action": "install", "state": state}))
+            self.assertEqual(refused.exception.code, 400)
+            answer = refused.exception.read()
+            process.kill()
+            stdout, stderr = process.communicate(timeout=10)
+            self.assertIsNone(self.setup_state()["app"], "all-repositories install must not be recorded")
+            self.assertEqual([o["phase"] for o in self.setup_state()["operations"]], ["uncertain"])
+            self.assert_no_key(line, page, answer, stdout, stderr)
 
 
 STORE_SCRIPT = """import json, os, sys

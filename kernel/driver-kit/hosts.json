@@ -22,5 +22,11 @@
     "variable": "ONA_API_KEY",
     "keychain": "openwiz-ona",
     "header": "authorization-bearer"
+  },
+  "openhands": {
+    "origin": "https://app.all-hands.dev",
+    "variable": "OPENHANDS_API_KEY",
+    "keychain": "openwiz-openhands",
+    "header": "authorization-bearer"
   }
 }
