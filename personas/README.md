@@ -9,3 +9,5 @@ Packs follow the [persona contract](../contracts/persona.v1.md) and use the [rev
 | [holo-butler](holo-butler/) | Lumen Valet (default) | Film-AI | A discreet holographic attendant with a dry, courteous manner. |
 | [starship-computer](starship-computer/) | Aster Relay | Film-AI | A starship console that speaks in clipped, orderly reports. |
 | [wizard](wizard/) | Ember Quill | Film-AI | A warm workshop wizard with a taste for modest flourishes. |
+| [noir-detective](noir-detective/) | Marlow Sable | Character | A late-shift detective with a dry, methodical manner. |
+| [pirate-captain](pirate-captain/) | Brine Alder | Character | A sea captain with a spirited, practical manner. |
