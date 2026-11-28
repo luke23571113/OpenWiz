@@ -365,7 +365,6 @@ class Package(unittest.TestCase):
                 expected_mode = '0700' if row['path'].endswith('/driver') else '0600'
                 self.assertEqual(row['mode'], expected_mode, row['path'])
 
-        # Every tracked local harness row in this repository is carried automatically.
         repo_rows = sorted(
             'runtime/' + p.relative_to(ROOT).as_posix()
             for p in (ROOT / 'adapters/local/harnesses').glob('*/row.json'))
