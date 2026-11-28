@@ -115,7 +115,7 @@ owner's tap or words; "Itself" means `openwiz settings` on every write.
 | `channels.t3` | exactly `true`: T3 is the cockpit | `true` | none: fixed in v1 |
 | `channels.<channel>` | boolean, one per other channel | `false` | Owner |
 | `telemetry` | boolean | `false` | Owner |
-| `updates` | exactly `ask` | `ask` | none: fixed in v1 |
+| `updates` | `ask` or `auto-patches` | `ask` | owner, through `openwiz settings` |
 | `version` | integer from 1 | `1` | Itself |
 | `changed_at` | UTC time | the fill's time | Itself |
 | `changed_by` | `settings tab`, `Wiz chat` or `fill` | `fill` | Itself |
@@ -141,7 +141,8 @@ account id or token, so the schema refuses an `@`. A harness that supports
 more than one account per machine names its own profile folder variable
 and folder (for example `CLAUDE_CONFIG_DIR` and `~/.claude-work`). A
 profile folder is never a credential, and OpenWiz never reads inside it.
-The folder is written from `~/` so the file names no user's home.
+The folder is written from `~/` so the file names no user's home, and no
+segment of it is `.` or `..`, so it never leaves `~/`.
 
 **`hosts`.** A home host for the `orchestrator`, `builder` and `reviewer`
 roles (the small builder and the fixer take the builder's), one `overflow`
@@ -158,13 +159,17 @@ budgets spec owns lanes and pacing.
 **`keys`.** Each key the factory uses, by name: its `store`, the store's
 `entry` name (the one its listing names, for example `openwiz-devin`),
 `opt_in`, `on` and `set_at`. Never a value: a key's value lives only in its
-store. The keys spec owns the flows that fill them.
+store. An `entry` never starts with `/` and no segment of it is `.` or
+`..`, so a path entry stays inside its store. The keys spec owns the flows that fill them.
 
 **`channels`.** How the owner is told things. T3 is the cockpit; every
 other channel is opt-in and off in a new file.
 
-**`telemetry`** is off unless the owner opts in. **`updates`** is `ask`:
-Wiz offers a verified release and updates only on the owner's yes.
+**`telemetry`** is off unless the owner opts in. **`updates`** defaults to `ask`, so every update waits for the owner's yes.
+With `auto-patches`, verified patches and rollbacks apply automatically.
+A minor version always asks. Only the owner can set this value through
+`openwiz settings`. The `auto-patches.json` fixture shows the opt-in value,
+and `unknown-updates.json` shows a refused value.
 
 **`version`, `changed_at`, `changed_by`, `history`.** Each earlier version
 in `history` is that whole file but for its `schema` and `history`, so
@@ -200,7 +205,12 @@ section changed.
    `reserved`. Fixtures: `reserved-in-role.json`, `reserved-in-fallback.json`.
 5. **No key value.** No key or token value appears anywhere: every free
    string, key names included, refuses the schema's `no_key` shapes, and a
-   key row has no `value` field. Fixtures: `key-shaped-value.json`,
+   key row has no `value` field. A run of 40 or more letters, digits, `+`,
+   `=`, `-` or `_` is refused when one of its parts between a `-` or `_`
+   has 24 or more characters, or has a lowercase letter before an uppercase
+   one: that is a base64url credential's shape. A long name made of short
+   one-case words, such as a hyphenated repository, model or variable name,
+   is accepted. Fixtures: `key-shaped-value.json`, `base64url-entry.json`,
    `unknown-field.json`.
 6. **Labels.** Account and key names follow the label rule above. Fixture:
    `at-in-label.json`.
@@ -213,8 +223,12 @@ section changed.
    Fixture: `overflow-for-reviewers.json`.
 10. **Turned-on hosts.** Every home, overflow and project host is a driver
     turned on in `drivers`. Fixture: `host-driver-off.json`.
+11. **Paths stay inside.** A profile `folder` stays under `~/` and a key
+    `entry` stays inside its store, as the sections above say. Fixtures:
+    `folder-outside-home.json`, `entry-outside-store.json`,
+    `entry-absolute.json`.
 
-The schema refuses rules 1, 2, 5, 6, 8, 9 and the count in 7. Rules 4, 10
+The schema refuses rules 1, 2, 5, 6, 8, 9, 11 and the count in 7. Rules 4, 10
 and the order in 7 compare one section with another, which JSON Schema
 can't, so every reader checks them after the schema; the fixture test's
 `rule_errors` is the reference. The rules hold for each earlier version in

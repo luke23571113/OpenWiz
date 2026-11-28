@@ -718,13 +718,46 @@ mod tests {
         );
 
         invalid.windows[0].used_percent = 50.0;
+        let permissions = fs::metadata(&path).expect("history metadata").permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("hide history");
+        let read_result = record(
+            &path,
+            "2030-01-21T00:00:00Z",
+            std::slice::from_ref(&invalid),
+        );
+        fs::set_permissions(&path, permissions).expect("restore history permissions");
+        assert!(
+            read_result.is_err(),
+            "unreadable history must fail recording"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("after read error"), before);
+
         let parent = path.parent().expect("parent");
         fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).expect("chmod 0500");
-        let io_result = record(&path, "2030-01-21T00:00:00Z", &[invalid]);
+        let io_result = record(
+            &path,
+            "2030-01-21T00:00:00Z",
+            std::slice::from_ref(&invalid),
+        );
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("restore 0700");
         assert!(io_result.is_err(), "read-only dir must fail recording");
         assert_eq!(fs::read_to_string(&path).expect("after io error"), before);
-        assert_eq!(load(&path).expect("reload after io error"), vec![initial]);
+        assert_eq!(
+            load(&path).expect("reload after io error"),
+            vec![initial.clone()]
+        );
+
+        let expected = vec![initial, invalid.clone()];
+        assert_eq!(
+            record(&path, "2030-01-21T00:00:00Z", &[invalid]).expect("retry recording"),
+            expected
+        );
+        assert_eq!(load(&path).expect("reload after retry"), expected);
+        assert!(
+            fs::read_to_string(&path)
+                .expect("after retry")
+                .starts_with(&before)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

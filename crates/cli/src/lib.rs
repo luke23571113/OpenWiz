@@ -8,8 +8,10 @@ mod json_once;
 pub mod loop_files;
 pub mod loops;
 pub mod models;
+pub mod persona;
 pub mod response;
 pub mod state;
+pub mod usage_args;
 pub mod usage_history;
 
 use std::collections::HashSet;
