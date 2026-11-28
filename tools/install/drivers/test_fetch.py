@@ -519,7 +519,8 @@ class FetchTests(unittest.TestCase):
         self.publish(self.package(), FIXTURES / 'good', key_host=self.key_host())
         self.assert_refused(self.add(answer='yes'), 'saved key host for synthetic-other')
         self.assertFalse((self.root / 'drivers/synthetic-host').exists())
-        record.write_bytes(good)
+        self.assert_ok(self.add('synthetic-other', answer='yes'))
+        self.assertEqual(record.read_bytes(), good)
         real = fetch.write_file
 
         def failing(path, data, mode):
