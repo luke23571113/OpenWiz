@@ -15,6 +15,8 @@ import tempfile
 
 
 SCHEMA = "openwiz.factory-bench.v1"
+READ_FAILED = "unproved: read failed"
+CLONE_FAILED = "unproved: clone failed"
 PERMISSIVE_LICENCES = frozenset({"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC"})
 VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+-]*$")
 OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
@@ -238,15 +240,25 @@ def cmd_prepare(args):
     return 0
 
 
+def run_score_gh(argv):
+    try:
+        proc = run_cmd(["gh", *argv])
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return proc if proc.returncode == 0 else None
+
+
 def read_json_list(argv):
-    proc = run_cmd(argv)
-    if proc.returncode != 0:
+    proc = run_score_gh(argv)
+    if proc is None:
         return None
     try:
         data = json.loads(proc.stdout)
     except ValueError:
         return None
-    return data if isinstance(data, list) else None
+    if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+        return None
+    return data
 
 
 def cleanup_disposable_repo(repo: str):
@@ -291,7 +303,6 @@ def run_judge(judge_cmd: str, timeout: int, tree_dir: Path) -> str:
 def score_task(task, repo: str):
     prs = read_json_list(
         [
-            "gh",
             "pr",
             "list",
             "-R",
@@ -306,7 +317,6 @@ def score_task(task, repo: str):
     )
     issues = read_json_list(
         [
-            "gh",
             "issue",
             "list",
             "-R",
@@ -319,73 +329,57 @@ def score_task(task, repo: str):
             "number,createdAt",
         ]
     )
-    if prs is None or not prs:
-        return {
-            "id": task["id"],
-            "result": "unproved: not merged",
-            "wall_minutes": 0,
-            "tokens": 0,
-            "attempts": 0,
-            "link": None,
-        }
+    entry = {
+        "id": task["id"],
+        "result": "unproved: not merged",
+        "wall_minutes": 0,
+        "tokens": 0,
+        "attempts": len(prs) if prs is not None else 0,
+        "link": None,
+    }
+    if prs is None:
+        entry["result"] = READ_FAILED
+        return entry
 
     prs_with_time = []
     for pr in prs:
         merged_dt = parse_utc(pr.get("mergedAt"))
-        if merged_dt is not None and isinstance(pr.get("url"), str) and URL_RE.fullmatch(pr["url"]):
-            prs_with_time.append((merged_dt, pr))
+        url = pr.get("url")
+        if merged_dt is None or not isinstance(url, str) or not URL_RE.fullmatch(url):
+            entry["result"] = READ_FAILED
+            return entry
+        prs_with_time.append((merged_dt, pr))
+
+    if prs_with_time:
+        prs_with_time.sort(key=lambda item: item[0])
+        merged_dt, chosen_pr = prs_with_time[-1]
+        entry["link"] = chosen_pr["url"]
+
+    issue_times = [parse_utc(issue.get("createdAt")) for issue in issues or []]
+    if issues is None or None in issue_times:
+        entry["result"] = READ_FAILED
+        return entry
     if not prs_with_time:
-        return {
-            "id": task["id"],
-            "result": "unproved: not merged",
-            "wall_minutes": 0,
-            "tokens": 0,
-            "attempts": len(prs),
-            "link": None,
-        }
+        return entry
 
-    prs_with_time.sort(key=lambda item: item[0])
-    merged_dt, chosen_pr = prs_with_time[-1]
-
-    start_dt = None
-    if issues:
-        issue_times = [parse_utc(item.get("createdAt")) for item in issues]
-        issue_times = [dt for dt in issue_times if dt is not None]
-        if issue_times:
-            start_dt = min(issue_times)
+    start_dt = min(issue_times) if issue_times else parse_utc(chosen_pr.get("createdAt"))
     if start_dt is None:
-        start_dt = parse_utc(chosen_pr.get("createdAt"))
-
-    wall_minutes = 0.0
-    if start_dt is not None and merged_dt >= start_dt:
-        wall_minutes = round((merged_dt - start_dt).total_seconds() / 60.0, 2)
-
-    if wall_minutes > task["caps"]["wall_minutes"]:
-        return {
-            "id": task["id"],
-            "result": "unproved: not merged",
-            "wall_minutes": wall_minutes,
-            "tokens": 0,
-            "attempts": len(prs),
-            "link": None,
-        }
+        entry["result"] = READ_FAILED
+        return entry
+    if merged_dt >= start_dt:
+        entry["wall_minutes"] = round((merged_dt - start_dt).total_seconds() / 60.0, 2)
+    if entry["wall_minutes"] > task["caps"]["wall_minutes"]:
+        entry["link"] = None
+        return entry
 
     with tempfile.TemporaryDirectory() as tmpdir:
         checkout_dir = Path(tmpdir) / "tree"
-        cloned = run_cmd(["gh", "repo", "clone", repo, str(checkout_dir)])
-        if cloned.returncode != 0:
-            verdict = "unproved: clone failed"
+        cloned = run_score_gh(["repo", "clone", repo, str(checkout_dir)])
+        if cloned is None:
+            entry["result"] = CLONE_FAILED
         else:
-            verdict = run_judge(task["judge"]["run"], task["judge"]["timeout"], checkout_dir)
-
-    return {
-        "id": task["id"],
-        "result": verdict,
-        "wall_minutes": wall_minutes,
-        "tokens": 0,
-        "attempts": len(prs),
-        "link": chosen_pr["url"],
-    }
+            entry["result"] = run_judge(task["judge"]["run"], task["judge"]["timeout"], checkout_dir)
+    return entry
 
 
 def cmd_score(args):
@@ -397,7 +391,10 @@ def cmd_score(args):
         repo = disposable_repo(args.owner, args.version, task["id"])
         entry = score_task(task, repo)
         task_results.append(entry)
-        cleanup_disposable_repo(repo)
+        if entry["result"] in {READ_FAILED, CLONE_FAILED}:
+            print(f"cleanup: {repo} kept")
+        else:
+            cleanup_disposable_repo(repo)
 
     result = {
         "schema": SCHEMA,

@@ -20,13 +20,13 @@ python3 -I bench/factory/run.py prepare <version> --owner <account> --yes
 
 ## Score merged results and clean up
 
-Judge each task's merged pull request with its timeout, write `bench/factory/results/<version>.json`, and delete (or archive when deletion is refused) every disposable repository:
+Judge each task's merged pull request with its timeout, write `bench/factory/results/<version>.json`, and clean up scored disposable repositories (archive them if deletion is refused):
 
 ```sh
 python3 -I bench/factory/run.py score <version> --owner <account>
 ```
 
-Any task with no merged pull request within its wall-clock cap is recorded as `unproved: not merged`.
+Any task with no merged pull request within its wall-clock cap is recorded as `unproved: not merged`. If a GitHub read or clone fails, the result records `unproved: read failed` or `unproved: clone failed` and the runner keeps that repository.
 
 ## Offline tests
 
