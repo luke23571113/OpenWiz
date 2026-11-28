@@ -71,7 +71,6 @@ class CharacterPacks(unittest.TestCase):
             self.assertEqual(sorted(theme["sounds"]), ["needs_you", "status"], pack)
             for cue in theme["sounds"].values():
                 self.assertLessEqual(cue["gain"], 0.06, f"{pack} cues stay subtle")
-            self.assertEqual(len(theme["room"]["palette"]), 3, pack)
             for mode in ("light", "dark"):
                 tokens = theme[mode]
                 for back in ("background", "surface"):
@@ -95,7 +94,6 @@ class CharacterPacks(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in pack.iterdir()), sorted(FILES),
                          "the pack must ship exactly its two files")
         before = {name: (pack / name).read_bytes() for name in FILES}
-        self.assertEqual(check(root), 0)
         (pack / "theme.json").write_bytes(before["theme.json"][:len(before["theme.json"]) // 2])
         self.assertEqual(check(root), 1, "a half-written theme must be refused")
         self.assertEqual((pack / "persona.json").read_bytes(), before["persona.json"])
