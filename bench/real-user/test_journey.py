@@ -111,6 +111,34 @@ class Journey(unittest.TestCase):
         self.assertEqual(len(ran), 1)
         self.assertFalse(self.bench.exists())
 
+    def test_an_unparsable_agent_command_creates_nothing(self):
+        r, ran, _ = self.run_fixture_with_agent('merged', "claude -p '")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn('journey: --agent is not a command', r.stderr)
+        self.assertEqual(ran, [])
+        self.assertFalse(self.bench.exists())
+
+    def run_fixture_with_agent(self, name, agent):
+        run_dir = self.tmp / name
+        shutil.copytree(FIXTURES / name, run_dir)
+        r = subprocess.run([sys.executable, '-I', str(JOURNEY), '--dry-run', str(run_dir),
+                            '--owner', 'example', '--agent', agent, '--wizsite', '/wizsite',
+                            '--bench-file', str(self.bench)], capture_output=True, text=True, timeout=60)
+        ran = (run_dir / 'ran.jsonl').read_text().splitlines() if (run_dir / 'ran.jsonl').exists() else []
+        return r, ran, run_dir
+
+
+class Live(unittest.TestCase):
+    def test_a_missing_program_is_a_failed_step_not_a_crash(self):
+        sys.path.insert(0, str(HERE))
+        try:
+            import journey
+        finally:
+            sys.path.remove(str(HERE))
+        code, out, err = journey.LiveRunner().run(['openwiz-bench-no-such-program-x9'])
+        self.assertEqual((code, out), (127, ''))
+        self.assertEqual(err, 'openwiz-bench-no-such-program-x9: could not start: not found\n')
+
 
 class Doc(unittest.TestCase):
     def test_docs_bench_has_exactly_one_real_user_row(self):
