@@ -245,6 +245,34 @@ class Settings(unittest.TestCase):
                 node[key] = value
                 self.assertEqual(refusals(doc, self.schema), [])
 
+    def test_an_unprefixed_base64url_credential_is_key_shaped(self):
+        base = load(VALID / "full.json")
+        secrets = ("Syn0q7X-kP2mN9-aZr4Tb-W8yLc3-Vd6Hf0-Jg5Ks1X",
+                   "Syn0q7X_kP2mN9_aZr4Tb_W8yLc3_Vd6Hf0_Jg5Ks1X",
+                   "syn0q7x3kp2mn9azr4tbw8yl-c3vd6hf0jg5ks1xu")
+        routes = {
+            "entry": (("keys", "devin"), "entry", "$.keys.devin.entry", "{}"),
+            "store path": (("keys", "github-app"), "entry", "$.keys.github-app.entry", "service/{}"),
+            "folder": (("accounts", "work", "profile"), "folder", "$.accounts.work.profile.folder", "~/{}"),
+            "model": (("roles", "builder"), "model", "$.roles.builder.model", "{}"),
+            "effort": (("roles", "builder"), "effort", "$.roles.builder.effort", "{}"),
+            "project": (("hosts", "projects"), None, "$.hosts.projects.", "syn-owner/{}"),
+        }
+        for name, (where, key, at, form) in routes.items():
+            for secret in secrets:
+                with self.subTest(name, secret=secret):
+                    self.assertTrue(errors(secret, {"$ref": "#/$defs/no_key"}, self.schema), secret)
+                    doc = json.loads(json.dumps(base))
+                    node = doc
+                    for part in where:
+                        node = node[part]
+                    if key is None:
+                        node[form.format(secret)] = ["local"]
+                    else:
+                        node[key] = form.format(secret)
+                    found = errors(doc, self.schema, self.schema)
+                    self.assertTrue(any(line.startswith(at) for line in found), found)
+
     def test_a_path_never_leaves_its_root(self):
         base = load(VALID / "full.json")
         cases = [(("accounts", "work", "profile"), "folder", "$.accounts.work.profile.folder", value)
