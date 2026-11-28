@@ -45,6 +45,26 @@ class PathPlanTests(unittest.TestCase):
             "lint": False, "rust": True, "parts": [2], "suites": ["github-app"], "cache_only": False,
         })
 
+    def test_shared_test_files_select_every_suite_that_runs_or_imports_them(self):
+        cases = (
+            ("tools/install/tests/onboard/test_journey.py", True, [], []),
+            ("tools/install/tests/journey/test_journey.py", True, [], []),
+            ("tools/install/setup/test_github_login.py", True, [2], ["installer"]),
+            ("tools/install/tests/setup-onboard-contract/test_contract.py", True, [2], ["installer"]),
+            ("tools/install/tests/init/test_init.py", True, [2], ["installer"]),
+            ("tools/install/cloudroom/test_cloudroom.py", False, [1, 2], ["helpers", "installer"]),
+            ("tools/wizskills/test_install.py", False, [2], ["release-package", "wizskills"]),
+        )
+        for path, rust, parts, suites in cases:
+            with self.subTest(path=path):
+                self.assertEqual(plan("pull_request", "main", path), {
+                    "lint": False, "rust": rust, "parts": parts, "suites": suites, "cache_only": False,
+                })
+
+    def test_unlisted_installer_tests_take_the_full_fallback(self):
+        extra = "tools/install/tests/example/test_new.py"
+        self.assertEqual(plan("pull_request", "main", extra), plan("merge_group", "main"))
+
     def test_unknown_and_ci_paths_run_all_suites(self):
         full = plan("merge_group", "main", "docs/adr/0001-example.md")
         self.assertEqual((full["lint"], full["rust"], full["parts"], len(full["suites"])),
