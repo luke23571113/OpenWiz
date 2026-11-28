@@ -1,17 +1,17 @@
 {
-  "valid": {
-    "outcome": "accept",
-    "loader_marker": true,
-    "refusal": null
+  "synthetic-valid": {
+    "synthetic_outcome": "synthetic-accept",
+    "synthetic_loader_marker": true,
+    "synthetic_refusal": null
   },
-  "changed-file": {
-    "outcome": "refuse",
-    "loader_marker": false,
-    "refusal": "fetch integrity refused: MeMo training: sft_lora_pipeline.py"
+  "synthetic-changed-file": {
+    "synthetic_outcome": "synthetic-refuse",
+    "synthetic_loader_marker": false,
+    "synthetic_refusal": "synthetic-expected: fetch integrity refused: MeMo training: sft_lora_pipeline.py"
   },
-  "wrong-revision": {
-    "outcome": "refuse",
-    "loader_marker": false,
-    "refusal": "fetch integrity refused: MeMo training: sft_lora_pipeline.py"
+  "synthetic-wrong-revision": {
+    "synthetic_outcome": "synthetic-refuse",
+    "synthetic_loader_marker": false,
+    "synthetic_refusal": "synthetic-expected: fetch integrity refused: MeMo training: sft_lora_pipeline.py"
   }
 }
