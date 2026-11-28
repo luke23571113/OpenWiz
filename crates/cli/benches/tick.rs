@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hint::black_box;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use openwiz_adapter_github::process::Executor;
 use openwiz_adapter_github::tick::TickReads;
 use openwiz_cli::fleet::tick::{Inventory, World};
+use openwiz_core::fleet::tick::{Observed, Problem};
 use openwiz_core::messaging::sha256_hex;
 use openwiz_core::source::SourceError;
 use serde_json::{Value, json};
@@ -248,6 +250,104 @@ fn median_ns(mut call: impl FnMut()) -> u128 {
     }
 }
 
+fn read_tick(gh: &TickReads, state: &Path) -> World {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let inventory = Inventory::read(gh, deadline).unwrap();
+    World::read(gh, None, state, deadline, inventory).unwrap()
+}
+
+fn plan_bytes(world: &World) -> Vec<u8> {
+    let plan =
+        openwiz_core::fleet::tick::plan(&world.snapshot, &world.rules, NOW / 1000 + 100).unwrap();
+    serde_json::to_vec(&plan).unwrap()
+}
+
+fn check_failed_base_retry() {
+    let answers = world(1, 6).into_iter().collect::<HashMap<_, _>>();
+    let state = std::env::var_os("OPENWIZ_TICK_PROOF_STATE").expect("proof state directory");
+    let state = Path::new(&state);
+    let existing = state.join("existing.txt");
+    let original = std::fs::read(&existing).unwrap();
+    let condition = Arc::new(Mutex::new((false, Vec::<String>::new())));
+    let recorded = condition.clone();
+    let gh = TickReads::with_executor(Executor::supplied(Arc::new(move |call, _| {
+        let key = key(call.argv());
+        let mut read = recorded.lock().unwrap();
+        let fail = read.0 && key == "git/ref/heads/main" && read.1.contains(&key);
+        let answer = answers.get(&key);
+        read.1.push(key);
+        if let Some(answer) = answer.filter(|_| !fail) {
+            return Ok(answer.as_bytes().to_vec());
+        }
+        Err(SourceError::Unavailable {
+            detail: "synthetic read refusal".to_owned(),
+        })
+    })));
+    let run = |fail_base| {
+        *condition.lock().unwrap() = (fail_base, Vec::new());
+        let world = read_tick(&gh, state);
+        assert_eq!(std::fs::read(&existing).unwrap(), original);
+        let read = condition.lock().unwrap();
+        let calls = &read.1;
+        let bases: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, key)| (key == "git/ref/heads/main").then_some(index))
+            .collect();
+        assert_eq!(
+            bases.len(),
+            2,
+            "one inventory read and one shared base read"
+        );
+        for key in [
+            "pr checks 509",
+            "pr view 509",
+            "pr checks 512",
+            "pr view 512",
+        ] {
+            let matches: Vec<_> = calls
+                .iter()
+                .enumerate()
+                .filter_map(|(index, call)| (call == key).then_some(index))
+                .collect();
+            assert_eq!(matches.len(), 1, "one {key} read");
+            assert!(
+                matches[0] < bases[1],
+                "{key} must precede the shared base read"
+            );
+        }
+        world
+    };
+    let before = run(false);
+    let failed = run(true);
+    let Observed::Complete(before_fleets) = &before.snapshot.fleets else {
+        panic!("expected the baseline fleet");
+    };
+    let Observed::Complete(failed_fleets) = &failed.snapshot.fleets else {
+        panic!("expected the fleet after a failed branch read");
+    };
+    assert_eq!(failed_fleets.len(), 1);
+    let (Observed::Complete(before_fleet), Observed::Complete(failed_fleet)) =
+        (&before_fleets[0].facts, &failed_fleets[0].facts)
+    else {
+        panic!("expected detailed ticket facts for both ticks");
+    };
+    assert_eq!(failed_fleet.tickets.len(), 6);
+    for (before, failed) in before_fleet.tickets.iter().zip(&failed_fleet.tickets) {
+        assert_eq!(failed.number, before.number);
+        assert!(matches!(before.facts, Observed::Complete(_)));
+        if matches!(before.number.get(), 10 | 13) {
+            assert_eq!(failed.facts, Observed::Unread(vec![Problem::Records]));
+        } else {
+            assert_eq!(failed.facts, before.facts);
+        }
+    }
+    assert_eq!(plan_bytes(&run(false)), plan_bytes(&before));
+    println!(
+        "fleet tick proof: shared base follows CI, failed read refuses affected tickets, retry preserves state and plan"
+    );
+}
+
 fn bench(fleets: u64, tickets: u64) {
     let answers = Arc::new(
         world(fleets, tickets)
@@ -265,14 +365,7 @@ fn bench(fleets: u64, tickets: u64) {
             })
     })));
     let state = std::env::temp_dir().join("openwiz-tick-bench-absent-state");
-    let tick = || {
-        let deadline = Instant::now() + Duration::from_secs(600);
-        let inventory = Inventory::read(&gh, deadline).unwrap();
-        let world = World::read(&gh, None, &state, deadline, inventory).unwrap();
-        let plan = openwiz_core::fleet::tick::plan(&world.snapshot, &world.rules, NOW / 1000 + 100)
-            .unwrap();
-        serde_json::to_vec(&plan).unwrap()
-    };
+    let tick = || plan_bytes(&read_tick(&gh, &state));
     let bytes = tick();
     let digest = sha256_hex(&bytes);
     let plan: Value = serde_json::from_slice(&bytes).unwrap();
@@ -479,6 +572,9 @@ fn fuzz(seconds: u64, seed: u64) {
 }
 
 fn main() {
+    if std::env::var_os("OPENWIZ_TICK_PROOF_STATE").is_some() {
+        return check_failed_base_retry();
+    }
     if let Some(seconds) = std::env::var("OPENWIZ_TICK_FUZZ_SECONDS")
         .ok()
         .and_then(|s| s.parse().ok())
