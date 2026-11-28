@@ -9,7 +9,7 @@ with `python3 -I contracts/fixtures/room/test_fixtures.py`.
 
 | Valid record | Shows |
 | --- | --- |
-| `owner-scene` | Every owner field read: stations, figures with their taps, the three pipeline lanes, meters with and without a budget, requests, one beacon of each needs-owner kind with its tap lines. |
+| `owner-scene` | Every owner field read: stations, figures with their taps, pull requests, records and status notes (and one with none readable), the three pipeline lanes, meters with and without a budget, requests, one beacon of each needs-owner kind with its tap lines. |
 | `owner-scene-unavailable` | Unreadable sources as null sections listed in `unavailable`, beside a readable empty requests list. |
 | `public-scene` | The public mode: the four safe numbers and their read time, nothing else. |
 | `public-scene-unavailable` | Unreadable safe numbers as null, never zero; a real zero stays zero. |
@@ -47,6 +47,14 @@ row breaks; the proof fails if any of them has no row.
 | figure-text | `owner-scene` | access.text | A figure has a text equivalent. |
 | figure-tap | `owner-scene` | figure.taps | A figure's tap is a steer line. |
 | figure-merge-tap | `owner-scene` | figure.taps | A figure offers only pause and prioritize; merges come from beacons. |
+| figure-pull-request | `owner-scene` | figure.pull_request | A reviewer or fixer names its pull request. |
+| fleet-pull-request | `owner-scene` | figure.pull_request | A fleet figure works a spec and names no pull request. |
+| figure-pull-request-repository | `owner-scene` | figure.pull_request | A figure's pull request names its `owner/repo`. |
+| figure-record | `owner-scene` | figure.record | A figure names the record that set its state. |
+| figure-record-id | `owner-scene` | figure.record | A comment, label or check record carries its numeric id. |
+| figure-record-kind | `owner-scene` | figure.record | A record is an issue, label, pull request, check or comment. |
+| figure-status-note | `owner-scene` | figure.status_note | A status note is one line of text, or null when none is readable. |
+| figure-status-note-missing | `owner-scene` | figure.status_note | A figure always carries `status_note`, null when none is readable. |
 | pipeline-lane | `owner-scene` | scene.pipeline | The pipeline has exactly the build, review and merge lanes. |
 | pipeline-build | `owner-scene` | pipeline.build | The build lane is present. |
 | pipeline-review | `owner-scene` | pipeline.review | A pull request number is positive. |

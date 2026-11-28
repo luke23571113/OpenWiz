@@ -94,7 +94,7 @@ room reads it and nothing else; it never fetches GitHub or any other service.
 | `read_at` | when the producer read its sources | |
 | `mode` | `owner` | |
 | `stations` | one per model family: `family` (slug), `label`, `text` | the states file |
-| `figures` | one per agent: `name`, `role`, `state`, `ticket`, `station`, `text`, `taps` | the states file |
+| `figures` | one per agent: `name`, `role`, `state`, `ticket`, `pull_request` (or null), `record`, `status_note` (or null), `station`, `text`, `taps` | the states file |
 | `pipeline` | the lanes `build`, `review` and `merge`, each a list of pull requests: `repository`, `number`, `ticket` (or null), `text` | the states file |
 | `meters` | one per lane window: `lane`, `window`, `used_percent` (0 to 100), `resets_at` (or null), `budget`, `text` | `openwiz usage --json` |
 | `requests` | one per subscriber request: `repository`, `number`, `stage`, `eta` (or null), `text` | the requests file |
@@ -107,6 +107,25 @@ room reads it and nothing else; it never fetches GitHub or any other service.
   `building`, `ci`, `review`, `fix`, `merge` or `done`. A fleet figure works a
   spec, so its `ticket` is null; every other figure names its ticket. `station`
   is the family slug of the station it stands at.
+- **Inspect.** A figure carries what its inspect panel shows, so the room
+  needs no other read. `pull_request` is the states file's agent
+  `pull_request` as `repository` and `number`: a reviewer or fixer always
+  names one, a fleet figure never does, and a builder names one once the
+  states file has selected it, else null. `record` is the states file's agent
+  `record`, the native record that set the figure's state: `kind` (`issue`,
+  `label`, `pull_request`, `check` or `comment`), `repository`, `number`, and
+  a numeric `id` exactly for a `label`, `check` or `comment`. The room links
+  the pull request as `https://github.com/<repository>/pull/<number>` and the
+  record as its native GitHub page. `status_note` is the `step` line of the
+  agent's latest record-author status note (`openwiz:status v1`) on its
+  ticket, as the states file carries it; null when the states file carries
+  none for that agent, and the panel then offers the `record` link instead.
+  The producer never fills it from any other read. A pipeline entry is not a
+  figure's pull request source: its `ticket` may be null, and a builder may
+  have a ticket and no pull request yet.
+- **Agents left out.** When the states file reports an agent unavailable, the
+  producer leaves that figure out rather than guess its pull request, record
+  or note; when the whole states source is unreadable, `figures` is null.
 - **Meters.** `budget` is null for a lane with no target, or `spent`, `target`,
   `unit` (`percent`, `seconds`, `credits` or `dollars`), `by` and `pace` (`on
   pace`, `ahead` or `behind`), as `openwiz usage --json` reports them. An
@@ -124,7 +143,9 @@ room reads it and nothing else; it never fetches GitHub or any other service.
   never an empty list, a zero or a default state.
 - **Reader rules.** Each family has one station, every figure stands at a
   listed station, figure names are unique, a pull request sits in one lane,
-  and a source is listed at most once.
+  a source is listed at most once, and a figure not yet `done` whose
+  pull request is non-null finds that pull request in one lane of a readable
+  pipeline.
 
 ## Modes
 

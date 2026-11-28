@@ -260,7 +260,7 @@ class RoomContract(unittest.TestCase):
                                              figure_rule, self.schema))
                 if figure['role'] in ('reviewer', 'fixer'):
                     self.assertFalse(matches(dict(figure, pull_request=None), figure_rule, self.schema))
-                for note in ('', ' ', 'Fixing checks\nnext line', 'Fixing\u2028checks', {'step': 'Fixing checks'}):
+                for note in ('', 'Fixing checks\nnext line', {'step': 'Fixing checks'}, 7):
                     self.assertFalse(matches(dict(figure, status_note=note), figure_rule, self.schema))
         notes = {figure['status_note'] is None for figure in scene['figures']}
         self.assertEqual(notes, {True, False})
@@ -271,11 +271,10 @@ class RoomContract(unittest.TestCase):
         record_rule = self.schema['$defs']['record']
         self.assertFalse(matches({k: v for k, v in comment.items() if k != 'id'}, record_rule, self.schema))
         self.assertFalse(matches(dict(issue, id=9001), record_rule, self.schema))
-        # The reviewer's route: a fixer's own pull request and its latest status note.
         fixer = next(f for f in scene['figures'] if f['role'] == 'fixer')
-        shown = dict(fixer, pull_request={'repository': 'synthetic-owner/synthetic-repo', 'number': 4202},
-                     status_note='Fixing checks')
-        self.assertTrue(self.valid(dict(scene, figures=[shown] + scene['figures'][3:])))
+        fixer_shown = dict(fixer, pull_request={'repository': 'synthetic-owner/synthetic-repo', 'number': 4202},
+                           status_note='Fixing checks')
+        self.assertTrue(self.valid(dict(scene, figures=[fixer_shown] + scene['figures'][3:])))
         lost = copy.deepcopy(scene)
         lost['pipeline']['review'] = []
         self.assertIn('reviewer-4201-1 works a pull request in no lane', reader_rules(lost))

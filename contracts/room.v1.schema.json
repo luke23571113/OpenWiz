@@ -73,7 +73,7 @@
     "figure": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "role", "state", "ticket", "station", "text", "taps"],
+      "required": ["name", "role", "state", "ticket", "pull_request", "record", "status_note", "station", "text", "taps"],
       "properties": {
         "name": {
           "type": "string",
@@ -82,6 +82,9 @@
         "role": {"enum": ["builder", "reviewer", "fixer", "fleet"]},
         "state": {"enum": ["queued", "building", "ci", "review", "fix", "merge", "done"]},
         "ticket": {"type": ["integer", "null"], "minimum": 1},
+        "pull_request": {"anyOf": [{"$ref": "#/$defs/pull_request_ref"}, {"type": "null"}]},
+        "record": {"$ref": "#/$defs/record"},
+        "status_note": {"anyOf": [{"$ref": "#/$defs/line"}, {"type": "null"}]},
         "station": {"$ref": "#/$defs/slug"},
         "text": {"$ref": "#/$defs/line"},
         "taps": {
@@ -106,20 +109,51 @@
         {
           "if": {"properties": {"role": {"const": "reviewer"}}},
           "then": {
-            "properties": {"name": {"pattern": "^reviewer-[1-9][0-9]*-[1-9][0-9]*$"}, "ticket": {"type": "integer"}}
+            "properties": {
+              "name": {"pattern": "^reviewer-[1-9][0-9]*-[1-9][0-9]*$"},
+              "ticket": {"type": "integer"},
+              "pull_request": {"type": "object"}
+            }
           }
         },
         {
           "if": {"properties": {"role": {"const": "fixer"}}},
           "then": {
-            "properties": {"name": {"pattern": "^fixer-[1-9][0-9]*-[1-9][0-9]*$"}, "ticket": {"type": "integer"}}
+            "properties": {
+              "name": {"pattern": "^fixer-[1-9][0-9]*-[1-9][0-9]*$"},
+              "ticket": {"type": "integer"},
+              "pull_request": {"type": "object"}
+            }
           }
         },
         {
           "if": {"properties": {"role": {"const": "fleet"}}},
-          "then": {"properties": {"name": {"pattern": "^fleet-[1-9][0-9]*$"}, "ticket": {"type": "null"}}}
+          "then": {
+            "properties": {"name": {"pattern": "^fleet-[1-9][0-9]*$"}, "ticket": {"type": "null"}, "pull_request": {"type": "null"}}
+          }
         }
       ]
+    },
+    "pull_request_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "number"],
+      "properties": {"repository": {"$ref": "#/$defs/repository"}, "number": {"$ref": "#/$defs/positive"}}
+    },
+    "record": {
+      "description": "The native record that set the agent's state, as the states file's agent row names it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "repository", "number"],
+      "properties": {
+        "kind": {"enum": ["issue", "label", "pull_request", "check", "comment"]},
+        "repository": {"$ref": "#/$defs/repository"},
+        "number": {"$ref": "#/$defs/positive"},
+        "id": {"$ref": "#/$defs/positive"}
+      },
+      "if": {"properties": {"kind": {"enum": ["label", "check", "comment"]}}},
+      "then": {"required": ["id"]},
+      "else": {"not": {"required": ["id"]}}
     },
     "pull_request": {
       "type": "object",
