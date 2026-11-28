@@ -8,6 +8,7 @@
     "--model",
     "{model}",
     "{mode}",
+    "{effort}",
     "--",
     "{prompt}"
   ],
@@ -20,25 +21,30 @@
     "--model",
     "{model}",
     "{mode}",
+    "{effort}",
     "--",
     "{prompt}"
   ],
   "session": {
-    "pattern": "Created session for non-interactive run session_id=([A-Za-z0-9._:-]{1,100})"
+    "pattern": "Created session for non-interactive run.*session_id=([A-Za-z0-9._:-]{1,100})"
   },
   "modes": {
     "yolo": [
-      "--yolo"
+      "-y"
     ]
   },
   "env": {
     "CRUSH_CLIENT_SERVER": "0"
   },
-  "effort": "none: crush run --reasoning-effort can be replaced or dropped without an error (internal/agent/coordinator.go getProviderOptions, charmbracelet/crush v0.102.0)",
-  "login": "Crush's own login: `crush login` saves it in ~/.local/share/crush/crush.json (or $XDG_DATA_HOME/crush/crush.json)",
+  "effort": {
+    "low": ["--reasoning-effort", "low"],
+    "medium": ["--reasoning-effort", "medium"],
+    "high": ["--reasoning-effort", "high"]
+  },
+  "login": "Crush's own sign-in, from crush login (Hyper, Copilot, OpenAI or Grok) or a provider key you set yourself; Crush keeps it in its config and ~/.local/share/crush/crush.json, and the driver never reads or passes it",
   "daemon": "none",
   "signed_out": [
-    "No providers configured - please run 'crush' to set up a provider"
+    "no providers configured - please run 'crush' to set up a provider interactively"
   ],
   "login_command": "crush login"
 }
