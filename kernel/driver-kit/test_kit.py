@@ -179,6 +179,29 @@ BAD_MODELS = ['/x', 'x/', 'x//y', 'x/../y', 'x/./y', 'x/ /y', 'x/' + 'm' * 99, '
               'https://host.example/x', 'x/y\n', 'x\\y']
 
 
+PLANTED_SUITE = """import importlib.machinery, importlib.util, os, sys, unittest
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader('kit_tests', %r)
+kit_tests = importlib.util.module_from_spec(importlib.util.spec_from_loader('kit_tests', loader))
+loader.exec_module(kit_tests)
+
+
+class Planted(unittest.TestCase):
+    def test_cases(self):
+        for case in kit_tests.share(range(7)):
+            open(os.path.join(os.environ['PLANTED_OUT'], '%%d-%%d' %% (case, os.getpid())), 'w').close()
+
+    def test_breaks(self):
+        if os.environ['PLANTED_BREAK'] == 'exit':
+            os._exit(0)
+        self.assertEqual(os.environ['PLANTED_BREAK'], '')
+
+
+if __name__ == '__main__':
+    sys.exit(kit_tests.run(sys.argv, {'Planted.test_cases': 3}))
+"""
+
+
 def efforts(path):
     if not os.path.exists(path):
         return []
@@ -1661,6 +1684,49 @@ class Kit(unittest.TestCase):
         self.assertEqual(code, 1, '\n'.join(out) + err)
         self.assertEqual(out[1], 'fail start: its start output held a credential, which the kit does not show')
         self.assertNotIn(TOKEN, '\n'.join(out) + err)
+
+
+    def planted_run(self, broken=''):
+        out, path = os.path.join(self.folder, 'out'), os.path.join(self.folder, 'test_planted.py')
+        os.mkdir(out)
+        with open(path, 'w') as f:
+            f.write(PLANTED_SUITE % os.path.abspath(__file__))
+        p = subprocess.run([sys.executable, '-I', path], env=dict(self.env, PLANTED_OUT=out, PLANTED_BREAK=broken,
+                                                                  KIT_JOBS='3'),
+                           capture_output=True, text=True, timeout=120)
+        return p.returncode, p.stdout + p.stderr, sorted(n.split('-') for n in os.listdir(out))
+
+    def test_the_parallel_run_gives_every_case_of_a_split_test_to_exactly_one_worker(self):
+        code, text, cases = self.planted_run()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([c for c, _ in cases], list('0123456'), 'a case ran twice or not at all')
+        self.assertEqual(len({pid for _, pid in cases}), 3, 'the three shares did not each get their own worker')
+        self.assertRegex(text, r'Ran 2 tests in [0-9.]+s as 4 workers, 3 at a time\n\nOK\n$')
+
+    def test_the_parallel_run_fails_when_a_worker_fails_or_leaves_without_finishing_its_test(self):
+        for broken, why in (('fail', 'Planted.test_breaks ... FAIL'),
+                            ('exit', 'Planted.test_breaks ... FAIL: the worker left without finishing its one test')):
+            with self.subTest(broken):
+                self.tearDown()
+                self.setUp()
+                code, text, cases = self.planted_run(broken)
+                self.assertEqual(code, 1, text)
+                self.assertIn(why, text)
+                self.assertRegex(text, r'Ran 2 tests in [0-9.]+s as 4 workers, 3 at a time\n\nFAILED \(workers=1\)\n$')
+                self.assertEqual([c for c, _ in cases], list('0123456'), 'a failure stopped the other workers')
+
+    def test_the_parallel_plan_holds_every_test_once_or_once_in_each_of_its_shares(self):
+        p = subprocess.run([sys.executable, '-I', os.path.abspath(__file__), '--plan'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        plan = {}
+        for name, part in map(json.loads, p.stdout.splitlines()):
+            plan.setdefault(name, []).append(part)
+        self.assertEqual(sorted(plan), sorted('Kit.' + n for n in unittest.defaultTestLoader.getTestCaseNames(Kit)))
+        for name, parts in plan.items():
+            self.assertEqual(parts, ['%d/%d' % (k, len(parts)) for k in range(len(parts))] if len(parts) > 1 else [''],
+                             name)
+        self.assertEqual(sum(len(parts) > 1 for parts in plan.values()), 7, 'the split tests')
 
 
 if __name__ == '__main__':
