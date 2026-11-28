@@ -140,6 +140,8 @@ python3 -I tools/release/test_pull.py          # the proof, on a fake gh
 
 `pull.py` watches the latest release's signals: the newest completed scheduled run of the `--live-check` workflow since the release shipped, and the public issues labelled `--label` (default `regression`) opened since then. A failed or timed-out newest run is `live-check-failed`; reports reaching `--threshold` are `regression-threshold`. Otherwise it reports the release healthy and changes nothing.
 
+It follows GitHub's pagination for workflow runs, regression reports, releases and owner-note comments. Regression evidence gives the full count and includes up to 100 report links.
+
 On breakage it asks the grant reader (`grant.py check pull`, [release grant](../../contracts/release-grant.v1.md)). Only when the owner's recorded grant allows pulls does it mark the highest earlier stable release that is not pulled as latest again, rewrite the [release record](../../contracts/hot-update.v1.md#rollback-triggers-and-pulled-releases) with that version as `latest` and the bad one in `pulled` with its `last_good` and reason, and open one fix-forward issue with the evidence. Publishing the rewritten record through the verified update check is the release pipeline's step, not this tool's. Without the grant, as on today's Approval rules, it pulls nothing, leaves one `Needs you` comment on `--notes-issue` (not repeated on later runs) and exits 2.
 
 It never removes a release or a tag, and calls nothing but `gh api`. A release already listed as pulled, or reinstated as a pulled release's `last_good`, is not pulled again automatically; a missing or malformed record, or no good earlier release, stops it with exit 1 before any change.

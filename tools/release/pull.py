@@ -29,6 +29,20 @@ def gh(*args):
         raise Refused(f"gh api {args[-1]} returned no JSON") from None
 
 
+def github_rows(path, field=None):
+    pages = gh("--paginate", "--slurp", path)
+    if not isinstance(pages, list) or not pages:
+        raise Refused(f"gh api {path} returned no pages")
+    rows = []
+    for page in pages:
+        if field is not None:
+            page = page.get(field) if isinstance(page, dict) else None
+        if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+            raise Refused(f"gh api {path} returned a malformed page")
+        rows.extend(page)
+    return rows
+
+
 def version_of(release):
     tag = release.get("tag_name")
     text = tag[1:] if isinstance(tag, str) and tag.startswith("v") else tag
@@ -85,8 +99,11 @@ def write_record(path, record):
 
 
 def live_check(repo, workflow, shipped):
-    runs = gh(f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&status=completed&per_page=100")
-    runs = [r for r in runs.get("workflow_runs", []) if r.get("created_at", "") >= shipped]
+    runs = github_rows(
+        f"repos/{repo}/actions/workflows/{workflow}/runs?event=schedule&status=completed&per_page=100",
+        field="workflow_runs",
+    )
+    runs = [r for r in runs if r.get("created_at", "") >= shipped]
     if not runs:
         return None
     newest = max(runs, key=lambda r: r["created_at"])
@@ -96,13 +113,17 @@ def live_check(repo, workflow, shipped):
 
 
 def regressions(repo, label, shipped, threshold):
-    issues = gh(f"repos/{repo}/issues?labels={label}&state=all&since={shipped}&per_page=100")
+    issues = github_rows(f"repos/{repo}/issues?labels={label}&state=all&since={shipped}&per_page=100")
     reports = [i for i in issues if "pull_request" not in i and i.get("created_at", "") >= shipped
                and label in {lab.get("name") for lab in i.get("labels", [])}]
     if len(reports) < threshold:
         return None
-    return [f"{len(reports)} `{label}` reports since it shipped (threshold {threshold}):"] + \
-        [f"- {i.get('html_url')}" for i in sorted(reports, key=lambda i: i["number"])]
+    sample = sorted(reports, key=lambda i: i["number"])[:100]
+    evidence = [f"{len(reports)} `{label}` reports since it shipped (threshold {threshold}):"]
+    evidence.extend(f"- {i.get('html_url')}" for i in sample)
+    if len(reports) > len(sample):
+        evidence.append(f"- {len(reports) - len(sample)} additional reports omitted.")
+    return evidence
 
 
 def granted(fleet):
@@ -114,7 +135,7 @@ def granted(fleet):
 
 
 def note(repo, issue, first_line, body):
-    comments = gh(f"repos/{repo}/issues/{issue}/comments?per_page=100")
+    comments = github_rows(f"repos/{repo}/issues/{issue}/comments?per_page=100")
     if any(str(c.get("body", "")).split("\n", 1)[0] == first_line for c in comments):
         return "already noted"
     return gh("-X", "POST", f"repos/{repo}/issues/{issue}/comments", "-f", f"body={first_line}\n\n{body}")["html_url"]
@@ -163,7 +184,7 @@ def pull(args):
         print(f"pull: {bad} is healthy")
         return 0
 
-    releases = gh(f"repos/{args.repo}/releases?per_page=100")
+    releases = github_rows(f"repos/{args.repo}/releases?per_page=100")
     good = [(version_of(r), r) for r in releases if not r.get("draft") and not r.get("prerelease")]
     good = [(v, r) for v, r in good if v is not None and key(v) < key(bad) and v not in pulled]
     if not good:
