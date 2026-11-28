@@ -114,6 +114,19 @@ def python_sites(text):
     source_functions = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
     aliases = {}
     openers = set()
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+
+    def scope(node):
+        while node in parents:
+            node = parents[node]
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                return node
+        return tree
+
+    def resolve(name):
+        first, _, tail = name.partition(".")
+        return aliases.get(first, first) + ("." + tail if tail else "")
+
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
             for alias in node.names:
@@ -126,6 +139,15 @@ def python_sites(text):
             if qualified(node.value.func) == "urllib.request.build_opener":
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 openers.update(qualified(target) for target in targets)
+    connections = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
+            service = resolve(qualified(node.value.func))
+            if service in {"http.client.HTTPConnection", "http.client.HTTPSConnection",
+                           "socket.socket", "requests.Session", "httpx.Client", "httpx.AsyncClient"}:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    connections.setdefault((scope(node), qualified(target)), set()).add(service)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             value = node.value
@@ -144,11 +166,16 @@ def python_sites(text):
         if not isinstance(node, ast.Call):
             continue
         name = qualified(node.func)
-        first, _, tail = name.partition(".")
-        resolved = aliases.get(first, first) + ("." + tail if tail else "")
+        resolved = resolve(name)
         receiver = qualified(node.func.value) if isinstance(node.func, ast.Attribute) else ""
+        services = connections.get((scope(node), receiver), set())
+        method = name.rsplit(".", 1)[-1]
         call = None
-        if (hit := HTTP.search(resolved + "(")) and hit[0] == resolved:
+        if services and method in {"connect", "request", "get", "post", "put", "patch", "delete",
+                                   "send", "sendall", "sendto", "sendmsg"}:
+            service = next(iter(services)) if len(services) == 1 else "network connection"
+            call = service + "." + method
+        elif (hit := HTTP.search(resolved + "(")) and hit[0] == resolved:
             if resolved == "socket.socket" and (
                 any(qualified(arg) == "socket.AF_UNIX" for arg in node.args)
                 or any(item.arg == "fileno" for item in node.keywords)
