@@ -24,20 +24,21 @@ assert len(by_id) == len(cases), "duplicate case ID"
 guide = (fixture / "README.md").read_text()
 rows = re.findall(r"^\| `([a-z-]+)` \| (B[56]) \|", guide, re.MULTILINE)
 assert len(rows) == len(cases), "expected one guide row per case"
-assert dict(rows) == {key: case["claim"] for key, case in by_id.items()}, "guide claims differ"
+assert dict(rows) == {key: case["syntheticClaim"].removeprefix("syn-") for key, case in by_id.items()}, "guide claims differ"
 
 for case in cases:
-    order = case["roleOrder"]
+    order = case["syntheticRoleOrder"]
     assert len(order) == len(set(order)) > 0, case["id"]
-    assert all(re.fullmatch(r"syn-[a-z]+", lane) for lane in order), case["id"]
+    assert all(re.fullmatch(r"synthetic-[a-z]+", lane) for lane in order), case["id"]
+    assert case["syntheticSteps"], case["id"]
     previous = None
-    for step in case["steps"]:
-        now = datetime.strptime(step["at"], "%Y-%m-%dT%H:%M:%SZ")
+    for step in case["syntheticSteps"]:
+        now = datetime.strptime(step["syntheticAt"], "syn-%Y-%m-%dT%H:%M:%SZ")
         assert previous is None or now >= previous, case["id"]
         previous = now
-        assert set(step.get("lanes", {})) <= set(order), case["id"]
-        expected = step["expect"]
-        assert expected["launch"] is None or expected["launch"] in order, case["id"]
-        assert type(expected["scrollCards"]) is int and expected["scrollCards"] in (0, 1), case["id"]
-        assert expected["runningJobChanged"] is False, case["id"]
+        assert set(step.get("syntheticLanes", {})) <= set(order), case["id"]
+        expected = step["syntheticExpect"]
+        assert expected["syntheticLaunch"] is None or expected["syntheticLaunch"] in order, case["id"]
+        assert type(expected["syntheticScrollCards"]) is int and expected["syntheticScrollCards"] in (0, 1), case["id"]
+        assert expected["syntheticRunningJobChanged"] is False, case["id"]
 print(f"{len(cases)} unique cases have valid decision rows and matching B5/B6 guide entries.")
