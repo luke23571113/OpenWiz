@@ -42,7 +42,7 @@
   "tools/memo/test_memo.py": ["importer"],
   "tools/ci-overload/test_supply.py": ["kernel-kits"],
   "tools/bench/first-fleet/test_bench.py": ["kernel-kits"],
-  "kernel/driver-kit/test_kit.py": ["kernel-kits"],
+  "kernel/driver-kit/test_kit.py": ["kernel-kits", "live-rig", "driver-tests"],
   "kernel/driver-kit/test_stubs.py": ["kernel-kits"],
   "kernel/driver-kit/test_hostkey.py": ["driver-tests"],
   "kernel/records-kit/test_check.py": ["kernel-kits"],
