@@ -6,8 +6,16 @@ pub struct UsageArgs {
     pub record: bool,
 }
 
-pub fn parse(_args: &[String]) -> Result<UsageArgs, UsageError> {
-    Ok(UsageArgs::default())
+pub fn parse(args: &[String]) -> Result<UsageArgs, UsageError> {
+    let mut options = UsageArgs::default();
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !options.json => options.json = true,
+            "--record" if !options.record => options.record = true,
+            _ => return Err(UsageError("expected [--json] [--record]".to_owned())),
+        }
+    }
+    Ok(options)
 }
 
 #[cfg(test)]
