@@ -24,8 +24,16 @@ impl fmt::Display for StarterError {
 impl std::error::Error for StarterError {}
 
 impl<'a> Starter<'a> {
-    pub fn parse(_value: Option<&'a str>) -> Result<Self, StarterError> {
-        Err(StarterError::Missing)
+    pub fn parse(value: Option<&'a str>) -> Result<Self, StarterError> {
+        let value = value.ok_or(StarterError::Missing)?;
+        if value == "t3" {
+            return Ok(Self::T3);
+        }
+        value
+            .strip_prefix("harness:")
+            .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            .map(Self::Harness)
+            .ok_or(StarterError::Invalid)
     }
 }
 
