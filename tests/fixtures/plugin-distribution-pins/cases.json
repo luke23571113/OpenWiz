@@ -25,6 +25,6 @@
       "ref": "0123456789abcdef0123456789abcdef01234567",
       "treeSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     },
-    "accepted": true
+    "accepted": false
   }
 ]

@@ -8,6 +8,7 @@ const revision = "0612c3ad53f953be8e61d38ff606544770991a18";
 const [checkout, ...extraArgs] = process.argv.slice(2);
 assert.ok(checkout && extraArgs.length === 0, "Pass the local marketplace checkout.");
 const cases = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
+assert.equal(cases.length, 5, "The proof requires five source cases.");
 const entryFile = "entries/synthetic-plugin.json";
 const env = {
   PATH: process.env.PATH,
@@ -73,12 +74,13 @@ try {
       }
     } else {
       assert.equal(run.status, 1, `${name}: validator did not finish`);
+      const diagnostics = run.stderr.split("\n");
       for (const location of [
         "synthetic-plugin.json: /source/git",
         "v1 schema: /plugins/0/source/git",
         "v2 schema: /plugins/0/source/git",
       ]) {
-        assert.ok(run.stderr.split("\n").includes(`error: ${location} must NOT have additional properties`),
+        assert.ok(diagnostics.includes(`error: ${location} must NOT have additional properties`),
           `${name}: missing schema refusal at ${location}`);
       }
     }
