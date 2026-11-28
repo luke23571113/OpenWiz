@@ -291,6 +291,13 @@ class PullTest(unittest.TestCase):
         ticket = self.assert_pulled(self.pull(), "regression-threshold")
         self.assertIn(f"https://github.com/{REPO}/issues/101", ticket["body"])
 
+    def test_regression_evidence_counts_all_reports_and_limits_links(self):
+        self.change("issues", [issue(i, SHIPPED) for i in range(1, 102)])
+        ticket = self.assert_pulled(self.pull("patch-and-pull", "--threshold", "101"), "regression-threshold")
+        self.assertIn("101 `regression` reports", ticket["body"])
+        self.assertEqual(ticket["body"].count(f"- https://github.com/{REPO}/issues/"), 100)
+        self.assertIn("1 additional reports omitted", ticket["body"])
+
     def test_a_second_run_opens_no_second_ticket(self):
         self.change("runs", [run_(12, "failure", "2035-01-11T00:00:00Z")])
         self.assert_pulled(self.pull(), "live-check-failed")

@@ -48,3 +48,20 @@ AssertionError: 3 != 2 : the previous good release is latest again
 Ran 4 tests in 0.724s
 
 FAILED (failures=4)
+test_regression_evidence_counts_all_reports_and_limits_links (__main__.PullTest.test_regression_evidence_counts_all_reports_and_limits_links) ... FAIL
+
+======================================================================
+FAIL: test_regression_evidence_counts_all_reports_and_limits_links (__main__.PullTest.test_regression_evidence_counts_all_reports_and_limits_links)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "tools/release/test_pull.py", line 296, in test_regression_evidence_counts_all_reports_and_limits_links
+    ticket = self.assert_pulled(self.pull("patch-and-pull", "--threshold", "101"), "regression-threshold")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "tools/release/test_pull.py", line 209, in assert_pulled
+    self.assertEqual(state["latest"], 2, "the previous good release is latest again")
+AssertionError: 3 != 2 : the previous good release is latest again
+
+----------------------------------------------------------------------
+Ran 1 test in 0.080s
+
+FAILED (failures=1)
