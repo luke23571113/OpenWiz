@@ -414,13 +414,13 @@ def answer(cmd):
                               'check that you are signed in to %s yourself and that acpx runs it by hand'
                               % req['harness'])
             code = step(setting(req, run), run) if 'effort' in req else 0
-            if code is None:
-                raise Refused('acpx did not say whether the %s adapter took effort %s for run %s, so the driver ended '
-                              'it; nothing was started' % (req['harness'], req['effort'], run),
-                              'check that acpx runs %s by hand, then start again' % req['harness'])
             if code != 0:
-                raise Refused('the %s adapter did not take effort %s for model %s in run %s (acpx exit %d); nothing '
-                              'was started' % (req['harness'], req['effort'], req['model'], run, code), CANT)
+                try:
+                    step(acpx(run, harness=req['harness']) + ['sessions', 'close', run], run)
+                except Project:
+                    pass
+                raise Refused('acpx did not confirm effort %s for harness %s in run %s (exit %s); no prompt was queued'
+                              % (req['effort'], req['harness'], run, 'unknown' if code is None else code), CANT)
             turn = launch(req, run, False)
         except Refused:
             try:
