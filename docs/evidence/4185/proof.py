@@ -1,5 +1,3 @@
-"""Check BG16's asset widths and documentation links for B7."""
-
 from pathlib import Path
 import re
 import struct
