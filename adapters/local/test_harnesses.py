@@ -587,6 +587,25 @@ def rows_read_first_turn_output(planted):
     return ok
 
 
+def rows_read_first_turn_output_waits_for_slow_woken_turn(planted):
+    with tempfile.TemporaryDirectory(prefix='slow-wake-') as rows:
+        folder = os.path.join(rows, 'example')
+        shutil.copytree(os.path.join(planted, 'example'), folder)
+        fake = os.path.join(folder, 'fake')
+        with open(fake) as f:
+            source = f.read()
+        delayed = source.replace(
+            'import fake_cli',
+            'import time, fake_cli\nif "--session" in sys.argv:\n    time.sleep(0.25)',
+            1,
+        )
+        if delayed == source:
+            return False
+        with open(fake, 'w') as f:
+            f.write(delayed)
+        return rows_read_first_turn_output(rows)
+
+
 def effort_checked_first_with_its_grammar(planted):
     with ThrowawayMachine(planted, 'example', mode='auto') as env:
         ok = env.start_refused_starting_nothing(lambda out: out['next'] == CANT_SET_EFFORT, effort='medium')
@@ -853,6 +872,8 @@ def check_driver(rows):
               broken_rows_name_their_file(rows)),
              ("a row's session id and signed_out patterns are read from its first turn's output, never the clone's, "
               "and the first line that has the session's JSON path decides it", rows_read_first_turn_output(rows)),
+             ("the first-turn session-id check waits for the woken turn to record before stopping it",
+              rows_read_first_turn_output_waits_for_slow_woken_turn(rows)),
              ("an effort the row can't take is refused before the driver looks for its program, and a row's effort "
               "ids are lower-case words of up to 20 characters", effort_checked_first_with_its_grammar(rows)),
              ("a row whose fixed arguments in start, wake, modes or effort look like a credential, joined or as a "
