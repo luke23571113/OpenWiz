@@ -461,7 +461,7 @@ class Installed(Base):
             with self.subTest(field):
                 shutil.rmtree(os.path.join(self.drivers, 'synhost'), True)
                 self.install(bound=dict(APPROVAL, **{field: value}))
-                self.refused(SYN, 'the approved key host for synhost does not match its installed approval')
+                self.refused(SYN, 'approved key host for synhost does not match its installed approval')
 
     def test_a_clash_with_a_registered_variable_or_keychain_entry_is_refused(self):
         for field, value in (('variable', 'DEVIN_API_KEY'), ('keychain', 'openwiz-devin')):
@@ -488,21 +488,21 @@ class Installed(Base):
             with self.subTest(entry):
                 shutil.rmtree(os.path.join(self.drivers, 'synhost'), True)
                 self.install(entry=entry)
-                self.refused(SYN, 'the approved key host for synhost is not valid')
+                self.refused(SYN, 'approved key host for synhost is not valid')
 
     def test_a_record_that_is_not_private_or_not_a_regular_file_is_refused(self):
         self.install(mode=0o644)
-        self.refused(SYN, 'the approved key host for synhost is not valid')
+        self.refused(SYN, 'approved key host for synhost is not valid')
         folder = os.path.join(self.drivers, 'synhost')
         os.unlink(os.path.join(folder, 'key-host.json'))
         os.symlink(os.path.join(folder, 'approval.json'), os.path.join(folder, 'key-host.json'))
-        self.refused(SYN, 'the approved key host for synhost is not valid')
+        self.refused(SYN, 'approved key host for synhost is not valid')
 
     def test_a_repeated_key_in_the_record_is_refused(self):
         folder = self.install()
         self.write(os.path.join(folder, 'key-host.json'),
                    json.dumps({'approval': APPROVAL, 'key_host': ENTRY})[:-1] + ', "key_host": {}}', 0o600)
-        self.refused(SYN, 'the approved key host for synhost is not valid')
+        self.refused(SYN, 'approved key host for synhost is not valid')
 
     def test_a_drivers_folder_that_is_not_private_or_is_a_link_grants_nothing(self):
         self.install()

@@ -131,7 +131,7 @@ def installed_hosts(kernel, folder=INSTALLED):
             continue
         if not closed_strings(approval, APPROVAL_FIELDS):
             continue
-        invalid = Refused('the approved key host for %s is not valid' % name,
+        invalid = Refused('host is not usable: its approved key host for %s is not valid' % name,
                           'reinstall the driver, or remove its folder from the drivers folder')
         try:
             record = private_json(os.path.join(where, RECORD))
@@ -144,15 +144,15 @@ def installed_hosts(kernel, folder=INSTALLED):
                 or not closed_strings(entry, ('origin', 'variable', 'keychain'), ENTRY)):
             faults[name] = invalid
         elif record['approval'] != approval:
-            faults[name] = Refused('the approved key host for %s does not match its installed approval' % name,
-                                   'reinstall the driver with `openwiz update`')
+            faults[name] = Refused('host is not usable: its approved key host for %s does not match its installed '
+                                   'approval' % name, 'reinstall the driver with `openwiz update`')
         else:
             found[name] = dict(entry, header='authorization-bearer')
     for name, entry in sorted(found.items()):
         others = list(kernel.values()) + [e for n, e in found.items() if n != name]
         if name in kernel or any(entry[k] == o[k] for o in others for k in ('variable', 'keychain')):
-            faults[name] = Refused('the approved key host for %s is already used by another host (its name, variable '
-                                   'or keychain entry)' % name,
+            faults[name] = Refused('host is not usable: the approved key host for %s is already used by another host '
+                                   '(its name, variable or keychain entry)' % name,
                                    'remove the driver, or ask its author for different names')
     for name in faults:
         found.pop(name, None)
