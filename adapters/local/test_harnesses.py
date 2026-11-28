@@ -185,6 +185,8 @@ class RunningHubOutsideEveryRun:
 
 
 def effort_cell(said):
+    if kit.listed(said):
+        said = re.sub(r'^`(--?[a-z][a-z0-9-]*)`(?=,? for )', r'`\1 <level>`', said)
     flags = [s.split() for s in re.findall(r'`(-[^` ]* [a-z][a-z0-9-]*)`', said)]
     words = list(dict.fromkeys(word for flag, word in flags if flag == flags[0][0]))
     if not words or '<' in said:

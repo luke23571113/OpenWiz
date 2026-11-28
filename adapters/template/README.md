@@ -9,6 +9,8 @@ Effort: passed as each harness's own flag, for the harnesses and levels in the t
 | `pi` | can't (pi sets its level with `--thinking`, not `--effort`, and the template maps no flag for it) |
 | any other harness | can't (the template has checked no other harness's own `--help`) |
 
+Part of [OpenWiz](https://openwiz.dev), the open source agent factory.
+
 The smallest [driver v1](../../kernel/driver.v1.md): one Python file, standard library only. **Platforms:** Linux and macOS, Python 3.9 or later. It passes the [kit](../../kernel/driver-kit/README.md). Each turn of a run is a local process: `start` runs the first turn, `wake` runs another once the last one has ended, and `stop` ends every process the run's turns started (on macOS, every one it can find: see `stop` below). Runs are saved in `$OPENWIZ_TEMPLATE_STATE` (default `~/.local/state/openwiz-template`), each one before its first turn starts.
 
 ## Make your own in an hour
@@ -23,6 +25,8 @@ The smallest [driver v1](../../kernel/driver.v1.md): one Python file, standard l
    - **No run, no agent.** `start` and `wake` each save before they launch anything. A run is not wakeable until its first turn is saved. If a save fails after a launch, the driver ends that turn and says the outcome is unknown, never "retry".
 5. Add `many-at-once` or `own-sandbox` to `can` only when your host does that.
 6. Run the kit against it on a throwaway ticket, on its real host, and put the output on the pull request.
+
+A new driver touches no shared file: CI runs every `test_*.py` in its folder, and fails without a `test_driver.py`. Add `release.json` only if the driver should ship: exactly `{"extra_files": [...]}`, naming any tracked regular files it ships beyond `driver` and `schema.json` (else `[]`).
 
 Keep `schema.json` byte for byte the kit's `kernel/driver-kit/schema.json`: the kit checks it.
 
