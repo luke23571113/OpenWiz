@@ -536,5 +536,62 @@ class FetchTests(unittest.TestCase):
         self.assertIn('key-host.json', self.saved())
 
 
+    def helper_hosts(self):
+        spec = importlib.util.spec_from_file_location('installed_hostkey', self.root / 'kernel/driver-kit/hostkey.py')
+        hostkey = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hostkey)
+        kernel = hostkey.registry(str(self.root / 'kernel/driver-kit/hosts.json'))
+        found, faults = hostkey.installed_hosts(kernel, str(self.root / 'drivers'))
+        return sorted(found), sorted(faults)
+
+    def test_update_refuses_a_saved_key_host_the_key_helper_refuses_until_re_added(self):
+        self.publish(self.package(), FIXTURES / 'good', key_host=self.key_host())
+        self.assert_ok(self.add(answer='yes'))
+        folder = self.root / 'drivers/synthetic-host'
+        record, approval = folder / 'key-host.json', folder / 'approval.json'
+        good = json.loads(record.read_text())
+
+        def older(path):
+            path.write_text(json.dumps(dict(good, approval=dict(good['approval'], version='1.0.0'))))
+
+        def extra(path):
+            path.write_text(json.dumps(dict(good, approval=dict(good['approval'], login='x'))))
+
+        cases = (('older approval', record, older), ('extra approval field', record, extra),
+                 ('shared record', record, lambda path: path.chmod(0o644)),
+                 ('shared approval', approval, lambda path: path.chmod(0o644)))
+        for case, path, damage in cases:
+            with self.subTest(case=case):
+                damage(path)
+                self.assertNotEqual(self.helper_hosts(), (['synthetic-host'], []))
+                self.assert_refused(self.update(), 'saved key host for synthetic-host')
+                self.assert_refused(self.update(), 'add that driver again')
+                self.assert_ok(self.add(answer='yes'))
+                self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
+                result, _ = self.assert_ok(self.update())
+                self.assertEqual(result['unchanged'], [{'name': 'synthetic-host', 'version': '1.2.3'}])
+
+    def test_a_pin_keeps_the_approved_key_host_for_the_key_helper(self):
+        entry = self.key_host()
+        self.publish(self.package(), FIXTURES / 'good', key_host=entry)
+        self.assert_ok(self.add(answer='yes'))
+        record = self.root / 'drivers/synthetic-host/key-host.json'
+        self.pin(self.package())
+        result, _ = self.assert_ok(self.update())
+        self.assertEqual(result, {'updated': [], 'unchanged': [{'name': 'synthetic-host', 'version': '1.2.3'}]})
+        self.assertEqual(json.loads(record.read_text())['key_host'], entry)
+        moved, folder = self.release('synthetic-host', '1.3.0', 'd' * 40)
+        self.publish(moved, folder, key_host=entry)
+        self.pin(moved)
+        result, err = self.assert_ok(self.update())
+        self.assertEqual([item['version'] for item in result['updated']], ['1.3.0'])
+        self.assertIn('Key host: https://api.example.invalid', err)
+        approval = json.loads((self.root / 'drivers/synthetic-host/approval.json').read_text())
+        self.assertEqual(json.loads(record.read_text()), {'approval': approval, 'key_host': entry})
+        self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
+        self.assert_ok(self.add())
+        self.assertEqual(json.loads(record.read_text())['key_host'], entry)
+        self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
+
 if __name__ == '__main__':
     unittest.main()
