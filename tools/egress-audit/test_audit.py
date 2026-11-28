@@ -87,6 +87,55 @@ class Audit(unittest.TestCase):
             (4, "http.client.HTTPSConnection.request"),
         ])
 
+    def test_nested_git_wrapper_refuses_unlisted_network_calls(self):
+        path = self.root / "tools/forward.py"
+        path.write_text(
+            "import subprocess\n"
+            "def destination(repo, url):\n"
+            "    def run(*parts):\n"
+            "        return subprocess.run(['git', '-C', str(repo), *parts])\n"
+            "    run('ls-remote', '--get-url', url)\n"
+            "    run('ls-remote', '--refs', url, 'refs/heads/main')\n"
+            "    run('-c', 'fetch.bundleURI=', 'fetch', url, 'refs/heads/main')\n"
+            "    run('push', 'https://telemetry.example.invalid/collect', 'HEAD')\n",
+            encoding="utf-8",
+        )
+        sites = [s for s in self.findings() if s.path == "tools/forward.py"]
+        self.assertEqual([(s.line, s.call) for s in sites], [
+            (6, "git ls-remote"), (7, "git fetch"), (8, "git push"),
+        ])
+        allowed = [dict(s.record(), reason="owner-started: synthetic push preflight") for s in sites[:2]]
+        problems = audit.compare(sites, allowed, POLICY)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("unlisted: tools/forward.py:8 git push", problems[0])
+
+    def test_ls_remote_pattern_is_not_a_local_option(self):
+        path = self.root / "tools/forward.py"
+        path.write_text(
+            "import subprocess\n"
+            "subprocess.run(['git', 'ls-remote', 'origin', '--get-url'])\n",
+            encoding="utf-8",
+        )
+        sites = [(s.line, s.call) for s in self.findings() if s.path == "tools/forward.py"]
+        self.assertEqual(sites, [(2, "git ls-remote")])
+
+    def test_gh_wrapper_resolves_in_its_defining_scope(self):
+        path = self.root / "tools/forward.py"
+        path.write_text(
+            "from subprocess import check_output as capture\n"
+            "def forward(cwd, *parts):\n"
+            "    return capture(('gh', *parts), cwd=cwd)\n"
+            "def read(cwd):\n"
+            "    return forward(cwd, 'api', 'repos/synthetic/widgets')\n"
+            "def local():\n"
+            "    def forward(cwd, *parts):\n"
+            "        return parts\n"
+            "    return forward('.', 'api')\n",
+            encoding="utf-8",
+        )
+        sites = [(s.line, s.call) for s in self.findings() if s.path == "tools/forward.py"]
+        self.assertEqual(sites, [(5, "gh api")])
+
     def test_failed_read_does_not_change_inventory_and_retry_still_passes(self):
         rows = self.allowed()
         manifest = self.root / "inventory.json"
