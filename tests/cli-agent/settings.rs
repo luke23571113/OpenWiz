@@ -149,6 +149,37 @@ fn settings_show_path_missing_and_failed_log_read_retry() {
 }
 
 #[test]
+fn settings_show_refuses_positional_arrays_for_objects() {
+    let home = settings_home();
+    let file = home.0.join(".openwiz/settings.json");
+    let valid: Value = serde_json::from_slice(&fixture("valid/full.json")).unwrap();
+    for (path, fields) in [
+        (
+            "/keys/github-app",
+            &["store", "entry", "opt_in", "on", "set_at"][..],
+        ),
+        ("/hosts/home", &["orchestrator", "builder", "reviewer"]),
+        ("/accounts/work", &["harness", "host", "reserved", "profile"]),
+        (
+            "/roles/builder/fallback/0",
+            &["harness", "model", "effort", "account"],
+        ),
+    ] {
+        let mut invalid = valid.clone();
+        let row = invalid.pointer_mut(path).unwrap();
+        let fields = fields.iter().map(|field| row[field].clone()).collect();
+        *row = Value::Array(fields);
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        fs::write(&file, &bytes).unwrap();
+
+        let output = home.run(&["settings", "show", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{path}");
+        assert_eq!(report(output, 1)["error"]["kind"], "read_failed");
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn settings_show_is_in_agent_help() {
     let catalogue = discovered();
     assert_eq!(
