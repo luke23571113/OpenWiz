@@ -18,7 +18,7 @@ Run as the owner of the OpenWiz state directory (by default
 `~/.local/state/openwiz`), and pass its absolute path with `--state-dir` in every
 example below.
 
-```sh
+```sh no-run: needs the installed CLI and an approved GitHub App connection
 # 1. Preview: records the proposed connect_app operation and prints its effects and id.
 python3 tools/github-app/setup.py --state-dir "$HOME/.local/state/openwiz" --repo OWNER/NAME
 # 2. Confirm exactly that proposal.
@@ -142,7 +142,7 @@ does not extend the token’s lifetime. No automatic retry is made.
 
 After Jake authorizes the live check, on the PC:
 
-```sh
+```sh no-run: needs a signed-in GitHub session and an installation ID
 # Supply the installation ID from GitHub. Do not enable shell tracing.
 (
     APP_TOKEN="$(python3 tools/github-app/mint-token.py \
@@ -174,12 +174,13 @@ The token service mints agents' one-hour `openwiz[bot]` installation tokens on t
 owner's machine, beside the key. It listens on no port. An agent runs it per token:
 through the owner's machine pairing from a cloud thread, or locally from a local
 thread. The request goes on standard input and the answer comes back as one JSON
-line on standard output.
+line on standard output. The answer holds the token only **sealed** to the one-time
+public key in the request, so a kept copy of the output holds no usable token.
 
 Run these commands **as the owner, on the machine that holds the App's state**. Pass the
 same `--state-dir` as setup (by default `~/.local/state/openwiz`):
 
-```sh
+```sh no-run: needs a configured local token service
 # Start: agents may now mint. A fresh install is stopped.
 python3 -I tools/github-app/token-service.py start --state-dir "$HOME/.local/state/openwiz"
 # The factory's App (installations on more than its owner's account): start it with the setting.
@@ -199,6 +200,11 @@ python3 -I tools/github-app/token-service.py stop --state-dir "$HOME/.local/stat
   GitHub's grant is checked against the request. A wider or different grant, or a
   request outside the installation or profile, gets the contract's refusal and never
   a token.
+- **Sealing.** Each request carries `answer_key`, an RSA 3072-bit public key made for
+  that request. The service encrypts the token to it with `/usr/bin/openssl` (RSA-OAEP,
+  SHA-256), passing the key and the token through pipes, and answers `sealed_token`.
+  Any other key is a `usage` refusal before GitHub is called. A minted token it can't
+  seal is revoked at GitHub and answered `unavailable`.
 - **Time left.** The expiry is checked on a fresh clock after GitHub answers. The
   token must have more than five minutes plus ten seconds left (for the log write and
   the pipe), and at most 65 minutes. A slow exchange can't hand over a token already
@@ -212,12 +218,95 @@ python3 -I tools/github-app/token-service.py stop --state-dir "$HOME/.local/stat
   permissions granted, the outcome and the expiry. It never holds a token. A log
   that others can read, or a symlink in its place, makes every mint `unavailable`.
   The line is written before the token is handed over.
-- **Never exposed.** No token or key reaches the command line, standard error or any
-  file but the key's own. Standard error stays empty except for the stopped
+- **Never exposed.** No plaintext token reaches the command line, standard output,
+  standard error or any file, and no key but the key's own file. Standard error stays empty except for the stopped
   service's one sentence.
 - **Tests.** `python3 -I tools/github-app/test_token_service.py` runs every
   `contracts/fixtures/token-service/requests.json` case and the guards above against
   a fake GitHub with a throwaway key.
+
+## The Actions token-service route
+
+An agent can also reach the token service through a `main`-only GitHub Actions
+workflow in the owner's private repository (`OPENWIZ_TOKEN_SERVICE_ROUTE=actions`
+and `OPENWIZ_TOKEN_SERVICE_REPOSITORY=<owner/name>`), using the workflow template
+at `tools/github-app/mint-workflow.yml` and the same sealed-answer contract
+([`token-service.v1`](../contracts/token-service.v1.md)). Only `main`'s workflow
+code may ever read the App's private key: a branch-triggered or non-`main`
+workflow must never read it.
+
+Owner setup steps:
+
+1. **Create the `token-service` environment** in the private repository with
+   deployment branches restricted to `main` only. Add environment variables
+   `OPENWIZ_GITHUB_APP_ID` (the numeric App ID) and, for the factory App,
+   `OPENWIZ_GITHUB_APP_MODE=factory`.
+2. **Make a fresh App key into its secret**, through GitHub's own form: generate
+   a new private key in the App's settings, base64-encode the PEM, and save it
+   as the `token-service` environment secret `OPENWIZ_GITHUB_APP_KEY` (never a
+   repository secret).
+3. **Protect `main` with a ruleset** so only the owner can change it (no branch
+   bypass or agent push to `main`).
+4. **Copy the template** (`tools/github-app/mint-workflow.yml`) into the private
+   repository's `.github/workflows/mint-workflow.yml` on `main`, keeping its
+   pinned `openwizdev/OpenWiz` commit SHA and pinned action SHAs.
+5. **Delete the old key** in the App's settings once the new route is verified.
+
+With `OPENWIZ_TOKEN_SERVICE_ROUTE=actions` and
+`OPENWIZ_TOKEN_SERVICE_REPOSITORY=<owner/name>`, `agent-token.py` dispatches the
+workflow on `main` with the request (and one-time `answer_key`) plus a fresh
+random `nonce`, waits up to 120 seconds (backing off on 403 or 429), downloads
+and immediately deletes the 1-day artifact named by `nonce`, and opens and checks
+the sealed answer in memory. Any failure falls back to the owner's account with
+the standard-error note. Offline proofs run with
+`python3 -I tools/github-app/test_mint_workflow.py` and
+`python3 -I tools/github-app/test_agent_token.py`.
+
+## Pairing App selection
+
+When the owner's machine holds more than one App's state, the pairing mint must reach
+the right App, not whatever the default state directory holds. Point
+`OPENWIZ_TOKEN_SERVICE` at the selector, `tools/github-app/app-select.py`, instead of
+the service. The contract's call is unchanged (`python3 -I '<OPENWIZ_TOKEN_SERVICE>'
+mint`): the selector reads the same request, chooses one App's state directory, runs
+`token-service.py mint --state-dir <that state>` and passes the service's one JSON line
+and exit back unchanged. Start each App's service as above, with its own `--state-dir`.
+
+Its config is `OPENWIZ_APP_SELECT_CONFIG`, by default
+`~/.config/openwiz/app-select.json`: a regular file you own, with one link and no
+group or other permission bits (0600 or 0400, say), opened without following a
+symlink. It holds exactly one of:
+
+```json
+{"state_dir": "/home/someone/.local/state/openwiz-agents"}
+{"routes": [{"repository": "someone/private-tool", "state_dir": "/home/someone/.local/state/openwiz"},
+            {"repository": "someone/*", "state_dir": "/home/someone/.local/state/openwiz-agents"}]}
+```
+
+- **Named** (`state_dir`): every mint goes to exactly that App.
+- **Route map** (`routes`): each route's `repository` is an exact `owner/name` or an
+  owner glob `owner/*`, matched without regard to case; no other glob is accepted.
+  Each requested repository takes the first route that matches it, and every
+  requested repository must land on the same state directory. A repository no route
+  matches, or a request split across two state directories, mints nothing.
+- **The request is checked first, in both modes.** An invalid request gets the
+  service's own `usage` refusal, and repositories of more than one owner its
+  `one-owner` refusal (exit 2), before any config is read or service started.
+- **Fails closed.** A missing, unreadable, symlinked or not-owner-only config, one
+  with both or neither key, an unknown key, a route pattern outside the two forms, a
+  relative or missing state directory, an unmatched repository or a split request:
+  the selector answers the contract's refusal (`not-installed`, exit 3, when a
+  repository matches no route; otherwise `unavailable`, exit 1) and writes one fixed
+  sentence to standard error naming `OPENWIZ_APP_SELECT_CONFIG`. It starts no
+  service and mints nothing.
+- **Never exposed.** The selector opens no private key, signs nothing and makes no
+  GitHub call: only the service it starts does. No key or token reaches its
+  arguments, standard error or any file. The token crosses only in the service's
+  answer, which the selector passes through on standard output.
+- **Tests.** `python3 -I tools/github-app/test_app_select.py` runs two fake App states
+  with throwaway keys against a fake GitHub: named, routed, unmatched, split, invalid
+  request and unsafe-config cases, with an audit hook showing the selector opens no
+  key and makes no request.
 
 ## Agent tokens (G2)
 
@@ -280,7 +369,7 @@ token-service contract](../contracts/token-service.v1.md), never through the leg
 Cloudroom-secret route. The App's key stays on the owner's
 machine: the helper never asks for, reads or holds it.
 
-```sh
+```sh no-run: needs the token-service script and a configured local service
 # The request: who asks (a synthetic label), which repositories, and --read for read levels.
 REQ="--requester builder-123 --repository OWNER/NAME"
 # Once, at the agent's start: get the first token.
@@ -294,13 +383,18 @@ python3 -I tools/github-app/agent-token.py run $REQ -- git push origin HEAD
   owner's machine) and `OPENWIZ_TOKEN_SERVICE_ROUTE` (`pairing` for a cloud thread,
   `local` on the owner's machine). The pairing route is **off** until
   `OPENWIZ_TOKEN_SERVICE_READBACK` is exactly `passed`, which the owner sets only after
-  GA5's live read-back finds no pairing log or `mac run` result record keeping a
-  token. With `OPENWIZ_TOKEN_SERVICE` unset, `start` and `run` change nothing and
+  GA5's live read-back finds that a kept pairing log or `mac run` result record holds
+  only the sealed answer. With `OPENWIZ_TOKEN_SERVICE` unset, `start` and `run` change nothing and
   print nothing.
-- **How the token crosses.** The request goes on standard input; the token comes
-  back only as the piped standard output of one `room-cli mac run --stdin` call (or
-  the local call), read straight into the private file. The call's standard error is
-  discarded. No token is ever on a command line, in a terminal or in a log.
+- **How the token crosses.** For each request the helper makes a one-time RSA 3072-bit
+  key pair with `/usr/bin/openssl` and sends the public half as `answer_key`, on standard
+  input. The private half stays in the helper's memory: no file, argument or environment
+  variable holds it, and openssl reads it through a pipe. The token comes back only
+  sealed to that key, as the piped standard output of one `room-cli mac run --stdin`
+  call (or the local call). The helper opens it, checks it and writes it to the private
+  file; the private key is then dropped. An answer it can't open is `bad-answer`; when
+  it can't make a key it makes no call and falls back as `unreachable`. The call's
+  standard error is discarded. No token is ever on a command line, in a terminal or in a log.
 - **The private files.** One cache file (0600) per requester and scope, so agents on one
   account never share or replace each other's tokens, in a 0700 directory you own,
   outside every Git working tree and reached through no symlink: `OPENWIZ_AGENT_TOKEN_DIR`,
@@ -319,6 +413,12 @@ python3 -I tools/github-app/agent-token.py run $REQ -- git push origin HEAD
   a file changed since, before the token is looked up. It runs gh through its open file on Linux
   and uses the resolved path on systems such as macOS only when every directory visited during
   resolution, including through symlinks, is owned by you or root and writable by no one else.
+  The gh itself must be writable only by its owner, and owned by you, root or, as in a cloud
+  sandbox's system gh, another non-root user. That last case works only on Linux, through
+  `/proc/self/fd`: every folder from `/` down to it must be owned by root and writable by no
+  one else, and the run records a SHA-256 of the gh it chose, then runs a sealed in-memory
+  copy that matches it, so the gh's owner can't change what runs; the kernel and sandbox must
+  allow executable memfds, or gh is refused with a message naming that restriction.
   For an allowed command, it reads
   the snapshot and starts that gh
   with `GH_TOKEN`, the owner's own `GH_CONFIG_DIR`, `GH_PAGER=cat`, and an editor and
@@ -358,8 +458,11 @@ python3 -I tools/github-app/agent-token.py run $REQ -- git push origin HEAD
 - **Refresh.** Before each use, a token with 300 seconds or less left is replaced by a
   fresh request. An answer is used only when it names exactly the requested
   repositories and permissions and has more than 300 and at most 3900 seconds left.
-- **Fallback.** When no token can be had, the helper deletes the request's cache file,
-  hands no App token to the command (one handed down by an outer `run` included), and
+- **Fallback.** When no token can be had, the helper takes the request's cache file and every
+  running `run`'s snapshot of it out of use: it revokes a live token and deletes the file only
+  after GitHub confirms, and keeps the file for a later `revoke` if that revoke fails or the
+  file can't be read ([Revoke](#revoke)). It hands no App token, and no handle to one, to the
+  command (one handed down by an outer `run` included), and
   writes exactly one line to standard error:
   `openwiz: no openwiz[bot] token (<reason>); using the owner's GitHub account`. The
   reasons are `unreachable`, `bad-answer`, `pairing-off` and the service's refusal
@@ -369,7 +472,52 @@ python3 -I tools/github-app/agent-token.py run $REQ -- git push origin HEAD
 
 ## Revoke
 
-In **Settings → Applications → Installed GitHub Apps → Configure**, choose
+**An agent's token.** Revoke a token the helper holds with the same request, never with gh
+and never by deleting its folder:
+
+```sh no-run: needs the agent-token script and an active local token
+python3 -I tools/github-app/agent-token.py revoke $REQ
+```
+
+- It makes its own HTTPS call, `DELETE /installation/token` with the token in the
+  `Authorization` header, to `https://api.github.com` only, through no proxy and following no
+  redirect. It never runs gh, its guard or any shim, so a refused or missing gh can't stop it.
+  `OPENWIZ_GITHUB_API_BASE` exists for the tests and accepts only `http://127.0.0.1:PORT`.
+- It finds the request's tokens by name: the request's cache file, its kept files, and every
+  run snapshot that records this request. Inside a `run` for the same request it asks the `run`
+  itself, which holds its token in memory, through a socket the run hands down that can only ask
+  for a revoke and never returns the token. So it still works when the folder is partly gone, the
+  cache file is unreadable, or the folder was moved or deleted. A run asked about another request
+  leaves it to the folder, and its own token is never used for it.
+- Before its call it moves each token it found into a kept file, so it is never handed out
+  again. A `run` whose folder was deleted first writes its token into a kept file in a fresh
+  private folder at the same path, so a refused revoke leaves a copy that outlives the run.
+  Only after GitHub confirms (`204`) does it remove every file holding exactly that token. A
+  token minted meanwhile and another request's token are never touched, and the helper never
+  removes the private folder itself, so a mint in flight can always store its answer. If the
+  folder is deleted under a mint anyway, the helper revokes the new token and stops with one line.
+- **Kept files.** A token is never deleted or replaced while it may be live and unrevoked. The
+  helper moves it to its own `kept-<request>-<random>.json` file in the same 0700 folder, and
+  revokes it there. The helper does this when it falls back, when a refresh replaces a token
+  that no running `run` still holds, when a `run` ends holding a token nothing else holds, and
+  when `revoke` starts. A fallback and `revoke` also move every run snapshot that records the
+  request into a kept file, even when the cache file can't be read, and a run's gh and git read
+  only their own snapshot, so a kept token never reaches gh, git or the caller again. A file the helper can't read is kept the same way, never deleted or
+  overwritten; an expired token's file is deleted. Every later mint or fallback for the request
+  tries the kept tokens' revoke again, and `revoke` with the same request tries it at once.
+  Locking keeps two helpers from racing on these files, and no lock is held during a call to
+  GitHub.
+- It fails closed with exactly one line on standard error and exit 1, and never prints the
+  token: `openwiz: openwiz[bot] token not revoked (no token found)` when it holds no current
+  token, or `openwiz: openwiz[bot] token not revoked (<reason>); the token is kept for a later
+  revoke` with `GitHub refused`, `GitHub unreachable` or `not the GitHub API`. The token then
+  stays in its kept file, so you can retry; never delete it, which leaves a live token nobody
+  can revoke.
+- **Last resort.** GitHub revokes an installation token only with the token itself. If it is
+  lost or can't be revoked, the owner suspends the installation (**Settings → Applications →
+  Installed GitHub Apps → Configure → Suspend**), which stops every token it has minted.
+
+**The installation.** In **Settings → Applications → Installed GitHub Apps → Configure**, choose
 **Uninstall** to revoke the installation and its tokens. To retire the App too,
 open **Developer settings → GitHub Apps → your App → Advanced → Delete GitHub App**.
 Delete its private key in GitHub's App settings if rotating it. Remove the local
@@ -377,9 +525,49 @@ Delete its private key in GitHub's App settings if rotating it. Remove the local
 not revoke already minted tokens. Then remove `<state>/tokens/`, the refresh
 helper's cache.
 
+## PR opener (stopgap)
+
+Until the owner's token service is live, `.github/workflows/pr-opener.yml` opens
+a pull request against `main` as `openwiz[bot]` from `main`'s own workflow file.
+Only `main`'s copy of the workflow may ever read the App's key: the workflow
+triggers on `workflow_dispatch` only, its `open-pr` job runs in the
+`app-pr-opener` environment, refuses any ref other than `refs/heads/main`, and
+never checks out or executes code from the requested branch.
+
+### Owner setup
+
+Perform these steps on your own GitHub login in **Settings → Environments**:
+
+1. Create an environment named `app-pr-opener`.
+2. Under **Deployment branches and tags**, choose **Selected branches and tags**
+   and add a branch rule for `main` only.
+3. Add `OPENWIZ_GITHUB_APP_KEY` (the App's PEM private key, base64-encoded on
+   one line) as an **environment secret** in `app-pr-opener`. Never store it as
+   a repository secret.
+4. Add `OPENWIZ_GITHUB_APP_ID` (the App's public numeric ID) as an **environment
+   variable** in `app-pr-opener`.
+
+### Usage
+
+Agents dispatch the workflow against `main`, passing untrusted inputs as JSON on
+stdin with `--json` (`head` must match `room/**` and already exist):
+
+```sh no-run: needs GitHub Actions write access to dispatch a live workflow
+gh workflow run pr-opener.yml --ref main --json <<'EOF'
+{"head":"room/example-branch","title":"#1234: example title","body":"Closes #1234\n","draft":"false"}
+EOF
+```
+
+`tools/github-app/pr-opener.py` signs the App JWT with `/usr/bin/openssl` over a
+pipe descriptor, mints an installation token scoped to this one repository with
+`pull_requests: write`, `contents: read` and `metadata: read`, verifies GitHub
+granted that exact scope, leaves any existing open pull request for `head`
+alone, records only the pull request number in the job summary, and revokes the
+token (`DELETE /installation/token`) before exit on both success and failure.
+
 ## Fixture proof
 
-```sh
+```sh no-run: needs the GitHub App tests in an OpenWiz checkout
 python3 tools/github-app/test.py
 ```
 
@@ -389,7 +577,7 @@ an HTTP endpoint on `127.0.0.1`, never GitHub or CloudRoom. (The setup page's br
 proofs went with the web view in #1264.) `--api-base` exists for
 this seam: only the fixed production API or explicit HTTP `127.0.0.1:PORT` is
 accepted, and redirects are refused. Never use real keys with the test endpoint.
-The `rust` CI job runs these fixtures in its "The skills' tests" step
+The `release` CI job (part 2) runs these fixtures in its "The GitHub App" step
 (`.github/workflows/ci.yml`).
 
 Sources (GitHub documentation, read 2026-11-01):

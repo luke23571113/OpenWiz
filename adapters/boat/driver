@@ -6,17 +6,27 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.environ.get('OPENWIZ_BOAT_STATE') or os.path.expanduser('~/.local/state/openwiz-boat')
 VERSION = {'driver': 'boat', 'records': ['openwiz:records v1'],
-           'can': ['start', 'wake', 'stop', 'many-at-once', 'own-sandbox']}
+           'can': ['start', 'wake', 'stop', 'many-at-once', 'own-sandbox', 'effort']}
 # The agent harnesses boat runs with `boat prompt --provider` (docs.boat.dev, 2026-11-19).
 HARNESSES = ('claude', 'codex', 'pi', 'opencode', 'prime', 'kimi', 'mistral')
 START = {'repository': r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}', 'ticket': None,
          'skill': r'(?=.{1,60}$)[a-z0-9]+(-[a-z0-9]+)*', 'harness': r'[a-z0-9][a-z0-9._-]{0,59}',
-         'model': r'[A-Za-z0-9][A-Za-z0-9 ._:@+-]{0,59}'}
+         'model': r'(?=.{1,100}$)[A-Za-z0-9][A-Za-z0-9 ._:@+-]*(/[A-Za-z0-9][A-Za-z0-9 ._:@+-]*)*'}
+EFFORT = {'effort': r'[a-z][a-z0-9-]{0,19}'}
+CANT = ("this host can't set effort: remove the effort for this harness in your Models table or Roster to run it at "
+        "the host's default")
+LEVELS = 'Reasoning / thinking levels'
 RUN = {'run': r'run-[0-9a-f]{12}'}
 ID = re.compile(r'[A-Za-z0-9_.:-]{1,100}')
-UP = ('running', 'ready', 'idle')  # the sandbox states a wake may prompt in; any other refuses it
-STATES = UP + ('stopped', 'archived')
+UP = ('running', 'ready', 'idle')
+DOWN = ('stopped', 'archived')
+STATES = UP + DOWN + ('stopping', 'archiving')
 QUEUED_WAIT = 45  # seconds for boat to queue a turn; the kit gives a command 120
+RESUME_WAIT = 60
+STOP_WAIT = 15
+PERIODS = ('minute', 'hour', 'day')
+FRESH = 'start a new run with `start`; the driver never starts a fresh agent for an old run'
+NEW_RUN = 'start a new run (the driver stopped the sandbox itself, and a wake starts only one that boat\'s auto-stop stopped)'
 INSTALL_WAIT = 60  # seconds for the sandbox to install the pinned skills
 PUSH_CHECK_WAIT = 30
 DEFAULT_SETTLE_SECONDS, MAX_SETTLE_SECONDS = 20, 60
@@ -58,28 +68,38 @@ def unique(pairs):
     return dict(pairs)
 
 
-def read(fields):
-    """The request on stdin, with exactly these fields, each valid, or Refused."""
+def read(fields, optional=None):
+    optional = optional or {}
     try:
         req = json.loads(sys.stdin.read(), object_pairs_hook=unique)
     except ValueError:
         raise Refused('the input is not JSON', 'send one JSON object on stdin, as `driver schema` shows')
-    if not isinstance(req, dict) or set(req) != set(fields):
-        raise Refused('the input needs exactly ' + ', '.join(fields), 'send only those fields; never a login')
-    for key, pattern in fields.items():
+    if not isinstance(req, dict) or not set(fields) <= set(req) <= set(fields) | set(optional):
+        raise Refused('the input needs exactly ' + ', '.join(fields)
+                      + ''.join(', and optionally ' + k for k in optional), 'send only those fields; never a login')
+    for key, pattern in dict(fields, **optional).items():
+        if key not in req:
+            continue
         v = req[key]
         if not (type(v) is int and v > 0 if pattern is None else isinstance(v, str) and re.fullmatch(pattern, v)):
             raise Refused(key + ' is not valid', 'fix ' + key + ' as `driver schema` shows')
     return req
 
 
+_HOLDS_CREDENTIAL = None
+
+
 def credential_check():
+    global _HOLDS_CREDENTIAL
+    if _HOLDS_CREDENTIAL is not None:
+        return _HOLDS_CREDENTIAL
     try:
         spec = importlib.util.spec_from_loader('openwiz_driver_kit', importlib.machinery.SourceFileLoader(
             'openwiz_driver_kit', KIT))
         kit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(kit)
-        return kit.holds_credential
+        _HOLDS_CREDENTIAL = kit.holds_credential
+        return _HOLDS_CREDENTIAL
     except Exception:
         raise Refused("the driver kit's credential check is missing, so no start field can be checked; nothing "
                       'was started', 'run the driver from an OpenWiz checkout or release that carries '
@@ -89,7 +109,7 @@ def credential_check():
 def no_credentials(req):
     # PRIVACY: runs before anything is saved or started, and the refusal names the field, never its value.
     holds_credential = credential_check()
-    for key in START:
+    for key in req:
         if isinstance(req[key], str) and holds_credential(req[key]):
             raise Refused('%s looks like a credential, so nothing was saved or started' % key,
                           'send the %s itself in %s; never a login, key or token' % (key, key))
@@ -109,10 +129,16 @@ def host_said(lines, stderr):
     code = errors[-1].get('code') if errors else None
     if isinstance(code, str) and code in HOST_ERRORS:
         return code, HOST_ERRORS[code]
-    told = ' '.join(str(errors[-1].get(k)) for k in ('error', 'code')) if errors else stderr
+    told = ' '.join(str(errors[-1].get(k)) for k in ('error', 'code')) if errors else ''
     if SIGNED_OUT.search(told):
         return 'boat is not signed in', SIGN_IN
-    return ('boat gave an error the driver does not repeat' if told.strip() else 'boat gave no answer'), None
+    for known in HOST_ERRORS:
+        if re.search(r'(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])' % known, stderr):
+            return known, HOST_ERRORS[known]
+    if SIGNED_OUT.search(stderr):
+        return 'boat is not signed in', SIGN_IN
+    return ('boat gave an error the driver does not repeat' if told.strip() or stderr.strip()
+            else 'boat gave no answer'), None
 
 
 def boat_error(what, lines, stderr, then, log=None):
@@ -150,11 +176,61 @@ def boat(then, *args):
 
 def prompt_text(req, woken):
     what = 'You were woken: read the ticket again and carry on' if woken else 'Build the ticket'
+    if 'effort' in req:
+        effort = ('This run uses the effort %s, so your status note\'s model field is `<your model> %s effort`, such '
+                  'as `Opus 5.5 %s effort`.' % ((req['effort'],) * 3))
+    else:
+        effort = ('This run uses the host\'s default effort (its start set none), so your status note\'s model '
+                  'field is `<your model> default effort`, such as `Opus 5.5 default effort`, never a configured '
+                  'effort.')
     return ('%s: GitHub repository %s, ticket #%d, with the %s skill (~/wizskills/skills/%s/SKILL.md). Clone '
-            'the repository if it is not here yet, and follow its instructions. This run uses the host\'s default '
-            'effort (driver v1 passes none), so your status note\'s model field is `<your model> default effort`, '
-            'such as `Opus 5.5 default effort`, never a configured effort.'
-            % (what, req['repository'], req['ticket'], req['skill'], req['skill']))
+            'the repository if it is not here yet, and follow its instructions. %s'
+            % (what, req['repository'], req['ticket'], req['skill'], req['skill'], effort))
+
+
+def catalog(text):
+    lines = text.splitlines()
+    at = next((i for i, x in enumerate(lines) if x.startswith(LEVELS)), None)
+    if at is None:
+        return None
+    found, groups = {}, None
+    for x in lines[at + 1:]:
+        if not x.startswith('  ') or not x.strip():
+            break
+        if len(x) - len(x.lstrip()) == 2:
+            groups = found.setdefault(x.strip(), [])
+        elif groups is None:
+            return None
+        elif ' : ' in x:
+            said, _, models = x.partition(' : ')
+            levels = set() if said.strip() == 'no thinking levels' else {
+                w.replace('(default)', '').strip() for w in said.split(',')}
+            groups.append(({m.strip() for m in models.split(',') if m.strip()}, levels))
+        elif groups:
+            groups[-1][0].update(m.strip() for m in x.split(',') if m.strip())
+        else:
+            return None
+    return found if found and all(found.values()) else None
+
+
+# External: boat passes `--reasoning-effort` per model, and `boat prompt --help` lists each model's levels,
+# https://docs.boat.dev/cli-reference
+def settable(req):
+    if 'effort' not in req:
+        return
+    try:
+        p = subprocess.run([boat_program(), 'prompt', '--help', '--no-update'], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        listed = catalog(p.stdout) if p.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        listed = None
+    if listed is None:
+        raise Refused('boat did not list the effort levels of harness %s, so nothing was saved or started'
+                      % req['harness'], 'check that `boat prompt --help` lists "%s", then start again' % LEVELS)
+    groups = [levels for models, levels in listed.get(req['harness'], []) if req['model'] in models]
+    if not groups or not all(req['effort'] in levels for levels in groups):
+        raise Refused(line('boat lists no effort %s for harness %s and model %s, so nothing was saved or started'
+                           % (req['effort'], req['harness'], req['model'])), CANT)
 
 
 def pinned_skills():
@@ -239,10 +315,10 @@ def has_write_access_or_refuse(sandbox, repository, run):
     url = 'https://github.com/%s.git' % repository
     try:
         p = subprocess.run([boat_program(), 'exec', sandbox, '--timeout', str(PUSH_CHECK_WAIT), '--', 'sh', '-c',
-                            PUSH_CHECK % {'url': url, 'run': run}], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=PUSH_CHECK_WAIT + 15)
-        pushed = p.returncode == 0 and 'openwiz-push-ok' in p.stdout
-    except subprocess.TimeoutExpired:
+                            PUSH_CHECK % {'url': url, 'run': run}], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=PUSH_CHECK_WAIT + 15)
+        pushed = p.returncode == 0 and b'openwiz-push-ok' in p.stdout
+    except (OSError, subprocess.TimeoutExpired):
         pushed = False
     if not pushed:
         raise Refused("the sandbox cannot push to %s: the GitHub account connected in boat needs write access to "
@@ -467,7 +543,9 @@ def prompt(state, run):
     req, woken = state['request'], bool(state['turns'])
     args = [boat_program(), 'prompt', state['sandbox']]
     args += ['--resume', state['conversation']] if woken else ['--new']
-    args += ['--provider', req['harness'], '--model', req['model'], '--json', prompt_text(req, woken)]
+    args += ['--provider', req['harness'], '--model', req['model']]
+    args += ['--reasoning-effort', req['effort']] if 'effort' in req else []
+    args += ['--json', prompt_text(req, woken)]
     log = path(run, '%d.log' % len(state['turns']))
     os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
     then = 'wake it again' if woken else 'start again'
@@ -553,10 +631,15 @@ def text_id(value):
     return value if isinstance(value, str) and ID.fullmatch(value) else None
 
 
+def usable_id(value):
+    return text_id(value) is not None and not credential_check()(value)
+
+
 def conversation(item):
     """The conversation id of a `boat prompt --json` line: under `data`, as boat CLI 1.0.103 prints it."""
     data = item.get('data')
-    return text_id(data.get('conversationId')) if isinstance(data, dict) else None
+    cid = data.get('conversationId') if isinstance(data, dict) else None
+    return cid if usable_id(cid) else None
 
 
 def sandbox_state(sandbox):
@@ -687,12 +770,13 @@ def strays(run, known):
     return found
 
 
-def shutdown(run, turns, sandbox, conversation, stop_sandbox, logs=None):
+def shutdown(run, turns, sandbox, conversation, stop_sandbox, logs=None, spared=()):
     """End the run's local turns, then always stop its sandbox (or only interrupt the conversation), whatever
     the first step did: a failure of one never skips the other. Returns each failure, as Refused."""
     failures = []
     try:
-        end(turns + strays(run, {t['supervisor'] for t in turns}), run, turn_logs(run) if logs is None else logs)
+        known = {t['supervisor'] for t in list(turns) + list(spared) if t}
+        end(turns + strays(run, known), run, turn_logs(run) if logs is None else logs)
     except Refused as e:
         failures.append(e)
     except Exception as e:  # even a /proc this driver may not read (L2): the sandbox's stop below still runs
@@ -725,7 +809,7 @@ def abandon(run, state, cmd, error):
     of error: no failure here goes unreported."""
     what = error.args[0] if isinstance(error, Refused) else 'the driver failed: ' + type(error).__name__
     failures = shutdown(run, [], state['sandbox'], state['conversation'], cmd == 'start',
-                        [path(run, '%d.log' % len(state['turns']))])
+                        [path(run, '%d.log' % len(state['turns']))], state['turns'])
     if cmd == 'start':
         try:
             saved(run, dict(state, stopped=True))
@@ -734,10 +818,10 @@ def abandon(run, state, cmd, error):
     return reported(what, failures, '') if failures else None
 
 
-def unsaved(run, sandbox, turn, conversation, cmd, log):
+def unsaved(run, sandbox, turn, conversation, cmd, log, spared=()):
     """A turn began but could not be saved: end it here and in the sandbox, and say the outcome is unknown,
     never to do it again. After a start, the sandbox is stopped too: the run never finished starting."""
-    failures = shutdown(run, [turn], sandbox, conversation, cmd == 'start', [log])
+    failures = shutdown(run, [turn], sandbox, conversation, cmd == 'start', [log], spared)
     if failures:
         raise reported('run %s began a turn it could not save, and could not confirm everything ended; its '
                        'outcome is unknown' % run, failures, 'read the ticket for what its agent did')
@@ -748,10 +832,14 @@ def unsaved(run, sandbox, turn, conversation, cmd, log):
 
 def start(req):
     if req['harness'] not in HARNESSES:
+        if 'effort' in req:
+            raise Refused(line('boat has no harness %s, so it cannot set effort %s; nothing was saved or started'
+                               % (req['harness'], req['effort'])), CANT)
         raise Refused('boat has no harness %s' % req['harness'], 'use one of: ' + ', '.join(HARNESSES))
     boat_program()
     settle = settle_seconds()
     lock = pinned_skills()
+    settable(req)
     run = 'run-' + secrets.token_hex(6)
     state = {'request': req, 'sandbox': None, 'conversation': None, 'turns': [],
              'stopped': False, 'starting': True}  # never woken while starting; a stop still reaches it
@@ -763,11 +851,11 @@ def start(req):
     try:
         ready = [x for x in boat('start again', 'new', '--name', 'openwiz-' + run) if x.get('event') == 'ready']
     except Refused as e:
-        raise Refused(e.args[0], line(e.args[1] + '; if `boat list` shows a sandbox named openwiz-%s, stop it '
+        raise Refused(e.args[0], line(e.args[1] + '; if `boat list --all` shows a sandbox named openwiz-%s, stop it '
                                                   'first' % run))
-    if not ready or not text_id(ready[-1].get('id')) or credential_check()(ready[-1]['id']):
-        raise Refused('boat new gave no sandbox id', 'stop the sandbox named openwiz-%s in `boat list` yourself, '
-                                                     'then start again' % run)
+    if not ready or not usable_id(ready[-1].get('id')):
+        raise Refused('boat new gave no sandbox id', 'stop the sandbox named openwiz-%s in `boat list --all` '
+                                                     'yourself, then start again' % run)
     state['sandbox'] = ready[-1]['id']
     try:  # from here on the sandbox exists: any failure ends its turn and stops it
         try:
@@ -792,6 +880,200 @@ def start(req):
     return {'run': run}
 
 
+def boat_says_it_was_deleted(error):
+    return error.args[0] == 'boat info failed: sandbox_not_found'
+
+
+def sandbox_facts(sandbox):
+    found = {}
+    for x in boat('wake it again', 'info', sandbox):
+        found = x.get('sandbox') if isinstance(x.get('sandbox'), dict) else x
+    return found
+
+
+def utc(stamp):
+    said = re.fullmatch(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z', stamp) if isinstance(stamp, str) else None
+    try:
+        return said and (tuple(time.strptime(said.group(1), '%Y-%m-%dT%H:%M:%S')[:6]), float(said.group(2) or 0))
+    except ValueError:
+        return None
+
+
+# External: boat keeps a sandbox's auto-stop deadline (`archiveAfter`) and the time it last stopped (`stoppedAt`)
+# in `boat info`; its auto-stop begins within about 5 seconds after that deadline, and a `boat stop` sent while
+# the sandbox runs comes before it. https://docs.boat.dev/long-running-tasks/auto-stop
+def boats_own_auto_stop_stopped_it(facts):
+    deadline, stopped = utc(facts.get('archiveAfter')), utc(facts.get('stoppedAt'))
+    return bool(deadline and stopped and stopped >= deadline)
+
+
+def asked(*args):
+    try:
+        return subprocess.run([boat_program()] + list(args) + ['--json'], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=RESUME_WAIT)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+# External: `boat conversations <sandbox> --json` prints one JSON line per conversation, each with its `id` and
+# whether a turn is `running`. https://docs.boat.dev/api/reference/agent/list-sandbox-conversations
+def conversation_ids_or_refuse(run, sandbox):
+    not_read = Refused("run %s: boat's list of its sandbox's conversations could not be read, so its stopped "
+                       'sandbox was not started and the run is not woken' % run,
+                       'check that `boat conversations %s --json` prints one conversation per line, then wake it '
+                       'again' % sandbox)
+    p = asked('conversations', sandbox)
+    if p is None or p.returncode != 0:
+        raise not_read
+    ids = []
+    for raw in p.stdout.splitlines():
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            raise not_read
+        if not isinstance(row, dict) or type(row.get('id')) is not str or type(row.get('running')) is not bool:
+            raise not_read
+        ids.append(row['id'])
+    return ids
+
+
+def used_up(run, period):
+    return Refused("run %s: boat's start limit for this %s is used up, so its stopped sandbox was not started and "
+                   'the run is not woken' % (run, period),
+                   'wake it again once `boat limits --all` shows a start left this %s' % period)
+
+
+# External: `boat limits --json` prints the API's payload, with `starts.minute.remaining` (and so each hour and
+# day); a create, a fork and a resume each count as one start. Past an included limit boat sells an extra start
+# unless `keepGoing.mode` is `fail` or `startLimitsWithWallet` is null; only then does boat itself refuse the
+# start, whatever another wake read a moment ago. https://docs.boat.dev/limits
+def starts_left_or_refuse(run):
+    not_read = Refused("run %s: boat's start limits could not be read, so its stopped sandbox was not started and "
+                       'the run is not woken' % run, 'check that `boat limits --json` runs, then wake it again')
+    try:
+        lines = boat('wake it again', 'limits')
+    except Refused:
+        raise not_read
+    left, boat_refuses_a_start_past_a_limit = {}, False
+    for x in lines:
+        starts = x.get('starts') if isinstance(x.get('starts'), dict) else {}
+        for period in PERIODS:
+            count = starts.get(period).get('remaining') if isinstance(starts.get(period), dict) else None
+            if type(count) is int:
+                left[period] = count
+        mode = x.get('keepGoing').get('mode') if isinstance(x.get('keepGoing'), dict) else None
+        if 'starts' in x:
+            boat_refuses_a_start_past_a_limit = mode == 'fail' or (
+                'startLimitsWithWallet' in x and x['startLimitsWithWallet'] is None)
+    if set(left) != set(PERIODS):
+        raise not_read
+    for period in PERIODS:
+        if left[period] < 1:
+            raise used_up(run, period)
+    if not boat_refuses_a_start_past_a_limit:
+        raise Refused("run %s: boat can charge for a start past the plan's included starts, so its stopped sandbox "
+                      'was not started and the run is not woken' % run,
+                      'run `boat billing extra-starts fail` so boat refuses a start past a limit, then wake it again')
+
+
+def its_turn_logs_were_removed_by_a_stop(run, state):
+    return not os.path.exists(path(run, '%d.log' % (len(state['turns']) - 1)))
+
+
+class NotReady(Refused):
+    pass
+
+
+def not_ready(run, stopped_again):
+    return NotReady('run %s: its sandbox did not get ready within %d seconds of `boat resume`, %s the run is not '
+                    'woken' % (run, RESUME_WAIT, 'so it was stopped again and' if stopped_again else 'and'),
+                    'check the sandbox in `boat list --all`, then ' + NEW_RUN)
+
+
+class NothingStarted(Refused):
+    pass
+
+
+# External: `boat resume` prints its last `ready` event only once the sandbox is ready and a test command ran in
+# it; a start past a full limit fails with `rate_limited` and its `window`, and counts as no start.
+# https://docs.boat.dev/cli-reference#boat-resume-id
+def resumed_and_ready_or_refuse(run, sandbox):
+    p = asked('resume', sandbox)
+    if p is None:
+        raise not_ready(run, True)
+    lines = parse(p.stdout)
+    errors = [x for x in lines if x.get('event') == 'error']
+    if errors and errors[-1].get('code') == 'rate_limited':
+        period = errors[-1].get('window')
+        full = used_up(run, period if period in PERIODS else 'minute, hour or day')
+        raise NothingStarted(*full.args) if sandbox_state(sandbox) in DOWN else full
+    if p.returncode != 0 or errors:
+        raise boat_error('resume', lines, p.stderr.strip()[-200:], 'wake it again')
+    if not lines or lines[-1].get('event') != 'ready' or sandbox_state(sandbox) not in UP:
+        raise not_ready(run, True)
+
+
+# External: `boat stop` answers while the sandbox is still `stopping` (`archiving`), and a refused stop keeps it
+# running. https://docs.boat.dev/cli-reference#boat-stop-id
+def stops_boat_has_not_finished(sandbox):
+    deadline = time.monotonic() + STOP_WAIT
+    while True:
+        try:
+            now = sandbox_state(sandbox)
+        except Refused:
+            now = 'unknown'
+        if now in DOWN:
+            return []
+        if time.monotonic() > deadline:
+            return [Refused('its sandbox %s was asked to stop, and boat still shows it %s after %d seconds'
+                            % (sandbox, now, STOP_WAIT),
+                            'check `boat info %s` until it shows stopped, and run `boat stop %s` yourself if it does '
+                            'not' % (sandbox, sandbox))]
+        time.sleep(0.5)
+
+
+def wake_stopped(run, state, now):
+    sandbox, talk = state['sandbox'], state['conversation']
+    lost = Refused("run %s: its sandbox no longer holds the run's agent session, so it was not woken and its "
+                   'sandbox is left stopped' % run, FRESH)
+    if its_turn_logs_were_removed_by_a_stop(run, state):
+        raise Refused('the sandbox of run %s is stopped, and a stop of the run removed its turn log, so the run is '
+                      'not woken' % run, 'a stopped run stays stopped: start a new run')
+    facts = sandbox_facts(sandbox)
+    if facts.get('name') != 'openwiz-' + run or not talk:
+        raise lost
+    if not boats_own_auto_stop_stopped_it(facts):
+        raise Refused('the sandbox of run %s is %s, not running, and boat does not show that its own auto-stop '
+                      'stopped it, so a stop of the run cannot be ruled out and the run is not woken' % (run, now),
+                      'a stopped run stays stopped: start a new run')
+    if talk not in conversation_ids_or_refuse(run, sandbox):
+        raise lost
+    starts_left_or_refuse(run)
+    try:
+        resumed_and_ready_or_refuse(run, sandbox)
+        turn, _ = prompt(state, run)
+        try:
+            saved(run, dict(state, turns=state['turns'] + [turn]))
+        except OSError:
+            unsaved(run, sandbox, turn, talk, 'wake', path(run, '%d.log' % len(state['turns'])), state['turns'])
+    except NothingStarted as e:
+        raise Refused(*e.args)
+    except Exception as e:
+        failures = shutdown(run, [], sandbox, talk, True, [path(run, '%d.log' % len(state['turns']))], state['turns'])
+        failures = failures or stops_boat_has_not_finished(sandbox)
+        if isinstance(e, NotReady):
+            e = not_ready(run, not failures)
+        what = e.args[0] if isinstance(e, Refused) else 'the driver failed: ' + type(e).__name__
+        if failures:
+            raise reported(what, failures, '') from e
+        if isinstance(e, Refused):
+            raise Refused(what, line(e.args[1].replace('wake it again', NEW_RUN))) from e
+        raise e
+    return {'run': run, 'woke': True}
+
+
 def wake(run):
     lock(run, False)
     state = saved(run)
@@ -802,6 +1084,12 @@ def wake(run):
                       'stop it again; it stays stopped and is never woken')
     if state.get('starting'):
         raise Refused('run %s never finished starting' % run, 'stop it, then start a new run')
+    if not usable_id(state.get('sandbox')):
+        raise Refused('run %s has no usable sandbox id, so it was not woken' % run,
+                      'stop the sandbox named openwiz-%s in `boat list --all` yourself, then start a new run' % run)
+    if (state['turns'] or state.get('conversation') is not None) and not usable_id(state.get('conversation')):
+        raise Refused('run %s has no usable conversation id, so it was not woken' % run,
+                      'stop it, then start a new run')
     # One agent per run: while its last turn runs, that agent is awake and reads the ticket itself.
     if state['turns'] and running(state['turns'][-1]):
         return {'run': run, 'woke': True}
@@ -810,7 +1098,15 @@ def wake(run):
     except OSError:
         raise Refused('the driver cannot save run %s; nothing was started' % run, UNWRITABLE + ', then wake it')
     # Ask boat, not only this machine's state: a stop that could write nothing here still stopped the sandbox.
-    now = sandbox_state(state['sandbox'])
+    try:
+        now = sandbox_state(state['sandbox'])
+    except Refused as e:
+        if boat_says_it_was_deleted(e):
+            raise Refused('run %s: its sandbox is gone from boat.dev (deleted), so it was not woken and nothing was '
+                          'started' % run, FRESH)
+        raise
+    if now in DOWN:
+        return wake_stopped(run, state, now)
     if now not in UP:
         raise Refused('the sandbox of run %s is %s, not running, so the run is not woken' % (run, now),
                       'a stopped run stays stopped: start a new run')
@@ -819,7 +1115,8 @@ def wake(run):
         try:
             saved(run, dict(state, turns=state['turns'] + [turn]))
         except OSError:
-            unsaved(run, state['sandbox'], turn, state['conversation'], 'wake', path(run, '%d.log' % len(state['turns'])))
+            unsaved(run, state['sandbox'], turn, state['conversation'], 'wake', path(run, '%d.log' % len(state['turns'])),
+                    state['turns'])
     except Refused:
         raise  # prompt and unsaved have already ended what they began
     except Exception as e:
@@ -833,13 +1130,24 @@ def wake(run):
 def stop(run):
     lock(run, True)
     state = saved(run)
+    if not usable_id(state.get('sandbox')):
+        marked = mark_stopping(run)
+        failures = shutdown(run, state['turns'], None, None, False)
+        if not marked:
+            failures.append(Refused('the driver could not mark run %s stopping: do not wake it' % run, UNWRITABLE))
+        why = 'run %s has no usable sandbox id, so its sandbox was not stopped' % run
+        manual = 'stop the sandbox named openwiz-%s in `boat list --all` yourself' % run
+        if failures:
+            raise reported(why, failures, manual)
+        raise Refused(why, manual)
     marked = mark_stopping(run)  # first, so no later wake undoes this stop even if the save below fails
     try:  # before ending anything, so no wake starts a turn meanwhile
         saved(run, dict(state, stopped=True))
         kept = True
     except OSError:
         kept = False
-    failures = shutdown(run, state['turns'], state['sandbox'], state['conversation'], True)  # whatever the save did
+    convo = state.get('conversation') if usable_id(state.get('conversation')) else None
+    failures = shutdown(run, state['turns'], state['sandbox'], convo, True)
     every_process_ended = not failures
     for name in os.listdir(STATE):
         if name.startswith(run + '.') and (name.endswith('.log') or name.endswith('.sup') and every_process_ended):
@@ -863,7 +1171,7 @@ def answer(cmd):
         with open(os.path.join(HERE, 'schema.json')) as f:
             return json.load(f)
     if cmd == 'start':
-        return start(no_credentials(read(START)))
+        return start(no_credentials(read(START, EFFORT)))
     if cmd in ('wake', 'stop'):
         run = read(RUN)['run']
         return wake(run) if cmd == 'wake' else stop(run)

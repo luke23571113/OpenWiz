@@ -3,6 +3,8 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
+use openwiz_core::loops::marker::is_id;
+pub use openwiz_core::loops::marker::{marker, split_marker, split_marker as marker_id};
 use openwiz_core::source::SourceError;
 use serde_json::{Map, Value, json};
 
@@ -35,6 +37,7 @@ impl Refusal {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoopFile {
     pub frontmatter: Map<String, Value>,
+    pub params: Vec<(String, PlanParam)>,
     pub body: String,
     pub check: Option<String>,
 }
@@ -156,15 +159,16 @@ pub fn read_loop_folder(dir: &Path, catalog: bool) -> io::Result<FolderRead> {
         if !bytes.ends_with(b".md") || bytes == b"README.md" {
             continue;
         }
+        if !std::fs::metadata(entry.path())?.is_file() {
+            continue;
+        }
         let Some(name) = name.to_str() else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "a file name is not UTF-8",
             ));
         };
-        if std::fs::metadata(entry.path())?.is_file() {
-            names.push(name.to_owned());
-        }
+        names.push(name.to_owned());
     }
     names.sort_unstable();
     let mut files = Vec::new();
@@ -558,8 +562,24 @@ impl<'a, 'c> Fields<'a, 'c> {
             frontmatter
                 .entry("params")
                 .or_insert_with(|| Value::Object(Map::new()));
+            let mut params: Vec<(String, PlanParam)> = match self.get("params") {
+                Some(Json::Object(pairs)) => pairs
+                    .iter()
+                    .filter_map(|(name, value)| match value {
+                        Json::String(s) => Some((name.clone(), PlanParam::Str(s.clone()))),
+                        Json::Number {
+                            text,
+                            integer: true,
+                        } => Some((name.clone(), PlanParam::Int(text.clone()))),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            params.sort_by(|a, b| a.0.cmp(&b.0));
             LoopFile {
                 frontmatter,
+                params,
                 body: self.body.to_owned(),
                 check: self.check_text.clone(),
             }
@@ -767,14 +787,6 @@ impl<'a, 'c> Fields<'a, 'c> {
             }
         }
     }
-}
-
-fn is_id(s: &str) -> bool {
-    let b = s.as_bytes();
-    (1..=64).contains(&b.len())
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 fn placeholder(text: &str) -> Option<&str> {
@@ -1204,15 +1216,6 @@ fn adapter_loop(file: &LoopFile) -> Option<Loop> {
         Value::Array(items) => Secrets::List(items.iter().map(text).collect::<Option<_>>()?),
         _ => Secrets::All,
     };
-    let params = get("params")?
-        .as_object()?
-        .iter()
-        .map(|(name, value)| match value {
-            Value::String(s) => Some((name.clone(), PlanParam::Str(s.clone()))),
-            Value::Number(n) => Some((name.clone(), PlanParam::Int(n.to_string()))),
-            _ => None,
-        })
-        .collect::<Option<_>>()?;
     Some(Loop {
         id: text(get("id")?)?,
         name: text(get("name")?)?,
@@ -1222,7 +1225,7 @@ fn adapter_loop(file: &LoopFile) -> Option<Loop> {
         agent,
         secrets,
         priority: get("priority")?.as_i64()?,
-        params,
+        params: file.params.clone(),
         body: file.body.clone(),
     })
 }
@@ -1421,17 +1424,10 @@ pub fn instant(time: &str) -> Option<(i64, String)> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset * 60;
+    if second == 60 && seconds.rem_euclid(86_400) != 0 {
+        return None;
+    }
     Some((seconds, fraction))
-}
-
-pub fn marker(id: &str) -> String {
-    format!("[wizloop:{id}]")
-}
-
-pub fn split_marker(name: &str) -> Option<(&str, &str)> {
-    let open = name.rfind(" [wizloop:")?;
-    let id = name[open + " [wizloop:".len()..].strip_suffix(']')?;
-    is_id(id).then(|| (id, &name[..open]))
 }
 
 pub fn derived_id(name: &str) -> String {
@@ -2278,10 +2274,8 @@ pub fn read_list(
     deadline: Instant,
 ) -> Result<Vec<Map<String, Value>>, SourceError> {
     let out = process::run(source.program(), &Invocation::LoopList, deadline)?;
-    serde_json::from_slice::<openwiz_core::new_thread::read::StrictJson>(&out)
+    let doc = crate::json_once::parse(&out, true)
         .map_err(|_| malformed("not one JSON document with each key once"))?;
-    let doc: Value =
-        serde_json::from_slice(&out).map_err(|_| malformed("not one JSON document"))?;
     let items = doc
         .get("automations")
         .and_then(Value::as_array)
@@ -2302,13 +2296,6 @@ pub fn read_list(
             Ok(object.clone())
         })
         .collect()
-}
-
-pub fn marker_id(name: &str) -> Option<(&str, &str)> {
-    let rest = name.strip_suffix(']')?;
-    let at = rest.rfind(" [wizloop:")?;
-    let id = &rest[at + " [wizloop:".len()..];
-    is_id(id).then_some((id, &name[..at]))
 }
 
 pub fn derive_id(name: &str) -> Option<String> {
@@ -2426,7 +2413,7 @@ pub fn read_script(script: &str) -> Option<(String, BTreeMap<String, Param>)> {
             let integer = digits == "0"
                 || (digits.starts_with(|c: char| ('1'..='9').contains(&c))
                     && digits.bytes().all(|b| b.is_ascii_digit()));
-            if !integer || value == "-0" {
+            if !integer {
                 return None;
             }
             Param::Integer(value.to_owned())
@@ -3059,6 +3046,10 @@ mod polish_tests {
             "9223372036854775808",
             "18446744073709551615",
             "-9223372036854775808",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "123456789012345678901234567890",
+            "-0",
         ] {
             let script = format!(
                 "#!/bin/sh\n# wizloop: params from the loop file, as data\nexport WIZLOOP_PARAM_COUNT={digits}\n# wizloop: the check\nprintf '%s' \"$WIZLOOP_PARAM_COUNT\"\n"
@@ -3085,14 +3076,16 @@ mod polish_tests {
             });
             assert!(read.refusals.is_empty(), "{:?}", read.refusals);
             let parsed = read.file.unwrap();
-            let count = &parsed.frontmatter["params"]["count"];
-            assert!(count.is_number());
-            assert_eq!(count.to_string(), digits);
+            assert!(parsed.frontmatter["params"]["count"].is_number());
+            assert_eq!(
+                parsed.params,
+                [("count".to_owned(), PlanParam::Int(digits.to_owned()))]
+            );
             let (restored, params) = read_script(&script).unwrap();
             assert_eq!(restored, check);
             assert_eq!(render_script(&restored, &params).unwrap(), script);
         }
-        for digits in ["+1", "01", "-0", "1.0"] {
+        for digits in ["+1", "01", "-01", "1.0", "1e3", "-"] {
             let script = format!(
                 "#!/bin/sh\n# wizloop: params from the loop file, as data\nexport WIZLOOP_PARAM_COUNT={digits}\n# wizloop: the check\nprintf '%s' \"$WIZLOOP_PARAM_COUNT\"\n"
             );
@@ -3132,6 +3125,9 @@ mod polish_tests {
             ("2016-12-31t23:59:60.5z", true),
             ("1990-12-31T15:59:60-08:00", true),
             ("1991-01-01T00:59:60+01:00", true),
+            ("2030-01-02T03:04:60Z", false),
+            ("2030-06-15T12:30:60+00:00", false),
+            ("2016-12-31T23:59:60+01:00", false),
             ("2030-02-29t03:04:05z", false),
             ("2030-01-02t24:04:05z", false),
             ("2030-01-02t03:60:05z", false),
@@ -3447,6 +3443,23 @@ mod plan_tests {
         assert!(folder.files[0].1.refusals.is_empty());
         std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"\xff.md")), "x").unwrap();
         assert!(read_loop_folder(&root, false).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_skips_a_non_utf8_subdirectory_and_errors_on_a_non_utf8_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = scratch("subdir-name");
+        std::fs::write(root.join("a.md"), format!("{WEBHOOK}---\nGo.\n")).unwrap();
+        std::fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"\xff.md"))).unwrap();
+        let folder = read_loop_folder(&root, false).unwrap();
+        assert_eq!(folder.files.len(), 1);
+        assert_eq!(folder.files[0].0, "a.md");
+        assert!(folder.files[0].1.refusals.is_empty());
+        std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"\xfe.md")), "x").unwrap();
+        let error = read_loop_folder(&root, false).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "a file name is not UTF-8");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

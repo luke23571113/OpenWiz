@@ -4,6 +4,7 @@ description = "Cross-crate proof tests, synthetic fixtures and the fake room-cli
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 autobins = false
 autotests = false
@@ -42,10 +43,6 @@ name = "new-thread"
 path = "new-thread/main.rs"
 
 [[test]]
-name = "attachments"
-path = "attachments/main.rs"
-
-[[test]]
 name = "fleet"
 path = "fleet/main.rs"
 
@@ -56,6 +53,10 @@ path = "loops/main.rs"
 [[test]]
 name = "cli-agent"
 path = "cli-agent/main.rs"
+
+[[test]]
+name = "harness-eval"
+path = "harness_eval/main.rs"
 
 [dependencies]
 serde_json.workspace = true

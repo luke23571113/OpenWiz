@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import base64
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -20,6 +23,12 @@ spec = importlib.util.spec_from_file_location('setup_onboard_check',
                                               ROOT / 'tools/install/tests/setup-onboard-contract/check.py')
 contract = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(contract)
+_init_spec = importlib.util.spec_from_file_location('openwiz_init', INIT)
+init_mod = importlib.util.module_from_spec(_init_spec)
+_init_spec.loader.exec_module(init_mod)
+_gh_spec = importlib.util.spec_from_file_location('openwiz_init_fake_gh', HERE / 'fake_gh.py')
+fake_gh_mod = importlib.util.module_from_spec(_gh_spec)
+_gh_spec.loader.exec_module(fake_gh_mod)
 
 CODE = 'synthetic-owner/synthetic-app'
 COMPANION = 'synthetic-owner/synthetic-app-brain'
@@ -76,11 +85,57 @@ class Init(unittest.TestCase):
         change(world)
         self.world_file.write_text(json.dumps(world))
 
-    def init(self, *args, expect=0, repository=CODE):
+    def _in_process_init(self, argv, env):
+        gh_bin = str(self.bin / 'gh')
+        real_run = subprocess.run
+
+        def dispatch(cmd, *a, **kw):
+            if cmd and cmd[0] == gh_bin:
+                if not os.path.isfile(gh_bin):
+                    raise FileNotFoundError(gh_bin)
+                raw_in = kw.get('input')
+                text_in = '' if raw_in is None else (raw_in.decode('utf-8') if isinstance(raw_in, bytes) else raw_in)
+                out_buf, err_buf = io.StringIO(), io.StringIO()
+                fake_gh_mod.WORLD = str(self.world_file)
+                fake_gh_mod.INCLUDE = True
+                old_stdin = sys.stdin
+                sys.stdin = io.StringIO(text_in)
+                try:
+                    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                        rc = fake_gh_mod.main(list(cmd[1:]))
+                finally:
+                    sys.stdin = old_stdin
+                return subprocess.CompletedProcess(cmd, rc, out_buf.getvalue().encode('utf-8'),
+                                                   err_buf.getvalue().encode('utf-8'))
+            return real_run(cmd, *a, **kw)
+
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(init_mod.subprocess, 'run', side_effect=dispatch), \
+                contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            try:
+                document, code = init_mod.main(list(argv)), 0
+            except init_mod.Exit as done:
+                document, code = done.document, done.code
+            except init_mod.store.Refused:
+                document, code = init_mod.error(10, 'store_unavailable',
+                                                'The private setup state is unusable.').document, 10
+            except (OSError, ValueError):
+                document, code = init_mod.error(
+                    1, 'read_failed', 'Init could not complete safely; nothing more was written.').document, 1
+        return subprocess.CompletedProcess(
+            [sys.executable, '-I', str(INIT), *argv], code,
+            json.dumps(document, sort_keys=True) + '\n', err_buf.getvalue())
+
+    def init(self, *args, expect=0, repository=CODE, via_subprocess=False):
         env = {'PATH': f'{self.bin}:/usr/bin:/bin', 'HOME': str(self.base / 'home'),
                'OPENWIZ_STATE_DIR': str(self.state), 'FAKE_GH_WORLD': str(self.world_file)}
-        result = subprocess.run([sys.executable, '-I', str(INIT), '--repository', repository, '--json', *args],
-                                env=env, capture_output=True, text=True, timeout=60)
+        argv = ['--repository', repository, '--json', *args]
+        if via_subprocess:
+            result = subprocess.run([sys.executable, '-I', str(INIT), *argv],
+                                    env=env, capture_output=True, text=True, timeout=60)
+        else:
+            result = self._in_process_init(argv, env)
         self.assertEqual(result.returncode, expect, result.stdout + result.stderr)
         self.assertEqual(result.stderr, '')
         document = json.loads(result.stdout)
@@ -93,8 +148,8 @@ class Init(unittest.TestCase):
     def writes(self):
         return [call for call in self.read()['log'] if call[0] != 'GET']
 
-    def apply(self, preview, expect=0):
-        return self.init('--yes', '--operation', preview['operation_id'], expect=expect)
+    def apply(self, preview, expect=0, via_subprocess=False):
+        return self.init('--yes', '--operation', preview['operation_id'], expect=expect, via_subprocess=via_subprocess)
 
     def files(self, name, branch='openwiz/brain'):
         return self.read()['repos'][name.lower()]['branches'].get(branch, {})
@@ -103,11 +158,11 @@ class Init(unittest.TestCase):
         return json.loads((self.state / 'setup/state.json').read_text())
 
     def test_private_code_keeps_the_brain_in_repository_through_one_visible_proposal(self):
-        preview = self.init()
+        preview = self.init(via_subprocess=True)
         self.assertEqual((preview['outcome'], preview['brain']['location']), ('proposed', 'in_repository'))
         self.assertEqual(self.writes(), [], 'a preview writes nothing on GitHub')
         self.assertIn(CODE, preview['report_line'])
-        applied = self.apply(preview)
+        applied = self.apply(preview, via_subprocess=True)
         self.assertEqual(applied['outcome'], 'applied')
         self.assertEqual([e['kind'] for e in applied['effects']], ['create_label', 'open_pull_request'])
         self.assertEqual(applied['pull_requests'], [{'repository': CODE, 'number': 1, 'visible': True,
@@ -180,7 +235,8 @@ class Init(unittest.TestCase):
         self.assertEqual(self.writes(), [])
         applied = self.apply(preview)
         self.assertEqual([e['kind'] for e in applied['effects']],
-                         ['create_companion', 'link_companion', 'create_label', 'open_pull_request'])
+                         ['create_companion', 'link_companion', 'create_label', 'open_pull_request',
+                          'merge_pull_request'])
         companion = self.read()['repos'][COMPANION.lower()]
         self.assertEqual((companion['private'], companion['homepage']), (True, f'https://github.com/{CODE}'))
         self.assertEqual(set(self.files(COMPANION)), FILES)
@@ -190,6 +246,129 @@ class Init(unittest.TestCase):
         self.assertEqual(sum(1 for call in self.writes() if call[1].startswith(f'repos/{CODE}/')), len(FACTORY_LABELS),
                          'only the labels are written on public code')
         self.assertEqual(applied['private_content_written'], 'brain_repository')
+
+    def test_a_companion_created_in_this_apply_merges_its_brain_proposal_once(self):
+        self.world({CODE.lower(): repository(CODE, 'public')})
+        preview = self.init()
+        self.assertEqual([e['kind'] for e in preview['effects']], ['create_companion', 'link_companion',
+                                                                    'create_label', 'open_pull_request',
+                                                                    'merge_pull_request'])
+        self.assertEqual(self.writes(), [])
+        applied = self.apply(preview)
+        self.assertEqual((applied['outcome'], applied['pull_requests']),
+                         ('applied', [{'repository': COMPANION, 'number': 1, 'visible': True, 'state': 'merged'}]))
+        self.assertEqual([e for e in applied['effects'] if e['kind'] == 'merge_pull_request'],
+                         [{'kind': 'merge_pull_request', 'repository': COMPANION, 'phase': 'applied',
+                           'effect_count': 1, 'attempts': 1, 'reconciliation': 'none'}])
+        log = self.read()['log']
+        merges = [i for i, call in enumerate(log) if call == ['PUT', f'repos/{COMPANION}/pulls/1/merge']]
+        self.assertEqual(len(merges), 1)
+        opened = log.index(['POST', f'repos/{COMPANION}/pulls'])
+        self.assertIn(['GET', f'repos/{COMPANION}/pulls/1'], log[opened:merges[0]],
+                      'the pull request is read back before the merge')
+        self.assertEqual(set(self.files(COMPANION, 'main')), FILES)
+        self.assertEqual(self.read()['repos'][CODE.lower()]['branches'], {'main': {'README.md': 'Synthetic app.\n'}})
+        calls = len(self.writes())
+        self.assertEqual(self.apply(preview)['pull_requests'][0]['state'], 'merged')
+        shutil.rmtree(self.state)
+        fresh = self.init()
+        self.assertEqual(fresh['effects'], [])
+        self.assertEqual(self.apply(fresh)['pull_requests'][0]['state'], 'merged')
+        self.assertEqual(len(self.writes()), calls, 'a repeated init writes and merges nothing')
+
+    def test_an_existing_companion_or_private_code_leaves_the_proposal_open_for_the_user(self):
+        companion = repository(COMPANION, 'private', description=f'OpenWiz private brain for {CODE}',
+                               homepage=f'https://github.com/{CODE}')
+        for name in ('existing companion', 'private code', 'companion made after the preview'):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                repos = {CODE.lower(): repository(CODE, 'private' if name == 'private code' else 'public')}
+                if name == 'existing companion':
+                    repos[COMPANION.lower()] = dict(companion)
+                self.world(repos)
+                preview = self.init()
+                if name == 'companion made after the preview':
+                    self.assertIn('merge_pull_request', [e['kind'] for e in preview['effects']])
+                    self.edit(lambda w: w['repos'].update({COMPANION.lower(): dict(companion)}))
+                applied = self.apply(preview)
+                self.assertNotIn('merge_pull_request', [e['kind'] for e in applied['effects']])
+                self.assertEqual([p['state'] for p in applied['pull_requests']], ['open'])
+                self.assertEqual([c for c in self.writes() if c[1].endswith('/merge')], [])
+
+    def test_a_refused_or_changed_proposal_is_left_open_for_the_user(self):
+        merge = f'repos/{COMPANION}/pulls/1/merge'
+        for name, mode in (('refused', 405), ('changed after a lost reply', 'drop')):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.world({CODE.lower(): repository(CODE, 'public')},
+                           faults=[{'method': 'PUT', 'path': merge, 'mode': mode, 'times': 1}])
+                preview = self.init()
+                if mode == 'drop':
+                    self.assertEqual(self.apply(preview, expect=6)['outcome'], 'uncertain')
+                    self.edit(lambda w: w['repos'][COMPANION.lower()]['pulls'][0].update(base='other'))
+                applied = self.apply(preview)
+                self.assertEqual((applied['outcome'], applied['reason_code']), ('applied', 'brain_proposed'))
+                self.assertEqual((applied['effects'][-1]['kind'], applied['effects'][-1]['phase']),
+                                 ('merge_pull_request', 'refused'))
+                self.assertEqual(applied['pull_requests'][0]['state'], 'open')
+                self.assertEqual(self.files(COMPANION, 'main'), {})
+                self.assertEqual([c for c in self.writes() if c[1] == merge], [['PUT', merge]])
+
+    def test_a_resumed_apply_merges_only_the_companion_and_proposal_this_operation_made(self):
+        brain = 'openwiz/brain'
+        theirs = {'number': 1, 'state': 'open', 'head': brain, 'base': 'main', 'title': 'Theirs', 'body': ''}
+        ours = repository(COMPANION, 'private', description=f'OpenWiz private brain for {CODE}')
+
+        def collaborator_pull(w):
+            w['repos'][COMPANION.lower()]['branches'][brain] = {'.openwiz/brain/README.md': 'Theirs.\n'}
+            w['repos'][COMPANION.lower()]['pulls'].append(theirs)
+        cases = (
+            ('collaborator proposal', {'method': 'POST', 'path': f'repos/{CODE}/labels', 'mode': 'drop'},
+             collaborator_pull),
+            ('companion made elsewhere', {'method': 'POST', 'path': 'user/repos', 'mode': 'drop'},
+             lambda w: w['repos'].update({COMPANION.lower(): dict(ours, id=7)})),
+            ('companion replaced', {'method': 'POST', 'path': f'repos/{CODE}/labels', 'mode': 'drop'},
+             lambda w: w['repos'][COMPANION.lower()].update(id=7)),
+            ('proposal pushed to', {'method': 'PUT', 'path': f'repos/{COMPANION}/pulls/1/merge', 'mode': 'drop'},
+             lambda w: w['repos'][COMPANION.lower()]['pulls'][0].update(sha='a' * 40)))
+        for name, fault, change in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.world({CODE.lower(): repository(CODE, 'public')}, faults=[dict(fault, times=1)])
+                preview = self.init()
+                self.assertEqual(self.apply(preview, expect=6)['outcome'], 'uncertain')
+                self.edit(change)
+                main = self.files(COMPANION, 'main')
+                done = self.apply(preview)
+                self.assertEqual((done['outcome'], done['reason_code']), ('applied', 'brain_proposed'))
+                self.assertEqual(done['pull_requests'][0]['state'], 'open')
+                self.assertNotIn(('merge_pull_request', 'applied'),
+                                 [(e['kind'], e['phase']) for e in done['effects']])
+                self.assertEqual(self.files(COMPANION, 'main'), main)
+                self.assertEqual([c for c in self.writes() if c[1].endswith('/merge')],
+                                 [['PUT', f'repos/{COMPANION}/pulls/1/merge']] if fault['method'] == 'PUT' else [])
+
+    def test_the_contract_refuses_a_merge_outside_a_companion_created_in_the_same_apply(self):
+        examples = json.loads((ROOT / 'tools/install/tests/setup-onboard-contract/fixtures/cases.json')
+                              .read_text())['examples']
+        merged = examples['init-public-new-companion-merged']['document']
+        merge = merged['effects'][-1]
+        self.assertEqual((merged['effects'][0]['kind'], merge['kind']), ('create_companion', 'merge_pull_request'))
+        self.assertEqual(contract.check(merged).problems, [])
+        private = copy.deepcopy(examples['init-private']['document'])
+        private['effects'].append(dict(merge, repository=CODE))
+        private['pull_requests'][0]['state'] = 'merged'
+        for name, change in (('no creation', lambda d: d['effects'].pop(0)),
+                             ('creation uncertain', lambda d: d['effects'][0].update(phase='uncertain', effect_count=0)),
+                             ('creation only proposed', lambda d: d['effects'][0].update(
+                                 phase='proposed', effect_count=0, attempts=0)),
+                             ('creation of another repository', lambda d: d['effects'][0].update(repository=CODE)),
+                             ('pull request still open', lambda d: d['pull_requests'][0].update(state='open')),
+                             ('private code', lambda d: d.update(copy.deepcopy(private)))):
+            with self.subTest(name):
+                doc = copy.deepcopy(merged)
+                change(doc)
+                self.assertEqual(contract.check(doc).problems, ['phase_effect_mismatch:merge_pull_request'])
 
     def test_unknown_or_ambiguous_visibility_refuses_before_any_write(self):
         cases = {'internal': repository(CODE, 'internal'),
@@ -243,9 +422,10 @@ class Init(unittest.TestCase):
 
     def test_lost_replies_stay_uncertain_until_read_back_then_complete_once(self):
         steps = ['user/repos', f'repos/{COMPANION}', f'repos/{CODE}/labels', f'repos/{COMPANION}/contents/',
-                 f'repos/{COMPANION}/pulls']
+                 f'repos/{COMPANION}/pulls', f'repos/{COMPANION}/pulls/1/merge']
         methods = {'user/repos': 'POST', f'repos/{COMPANION}': 'PATCH', f'repos/{CODE}/labels': 'POST',
-                   f'repos/{COMPANION}/contents/': 'PUT', f'repos/{COMPANION}/pulls': 'POST'}
+                   f'repos/{COMPANION}/contents/': 'PUT', f'repos/{COMPANION}/pulls': 'POST',
+                   f'repos/{COMPANION}/pulls/1/merge': 'PUT'}
         for mode in ('lose', 'drop'):
             for path in steps:
                 with self.subTest(mode=mode, path=path):
@@ -265,6 +445,11 @@ class Init(unittest.TestCase):
                     self.assertEqual(sum(1 for c in world['log'] if c == ['POST', 'user/repos']),
                                      2 if (mode, path) == ('drop', 'user/repos') else 1)
                     self.assertEqual(len(world['repos'][COMPANION.lower()]['pulls']), 1)
+                    unattributed = mode == 'lose' and path in ('user/repos', f'repos/{COMPANION}/pulls')
+                    self.assertEqual(done['pull_requests'][0]['state'], 'open' if unattributed else 'merged')
+                    self.assertEqual(sum(1 for c in world['log'] if c[1].endswith('/merge')),
+                                     0 if unattributed else
+                                     2 if (mode, path) == ('drop', f'repos/{COMPANION}/pulls/1/merge') else 1)
                     self.assertEqual(world['repos'][CODE.lower()]['labels'], FACTORY_LABELS)
                     self.assertEqual(set(world['repos'][COMPANION.lower()]['branches']['openwiz/brain']), FILES)
                     retried = [e for e in done['effects'] if e['attempts'] > 1]

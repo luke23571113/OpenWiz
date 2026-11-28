@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+import base64
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -21,14 +24,21 @@ READ = {name: "read" for name in WRITE}
 REFUSALS = {"usage": 2, "one-owner": 2, "not-installed": 3, "permission": 5,
             "github": 5, "expiry": 5, "unavailable": 1}
 REFRESH_AT_S, MAX_LIFETIME_S, TIMEOUT_S = 300, 3900, 60
+ACTIONS_TIMEOUT_S, ACTIONS_POLL_S, ACTIONS_ARTIFACT_LIMIT = 120, 2.0, 64 * 1024
+ACTIONS_RUNS_PER_PAGE, ACTIONS_RUN_PAGES, ACTIONS_RUN_LOOKBACK_S = 10, 3, 300
+WORKFLOW_FILE = re.compile(r"[A-Za-z0-9._-]+\.ya?ml")
 NOTE = "openwiz: no openwiz[bot] token ({}); using the owner's GitHub account\n"
 WITHHELD = "openwiz: openwiz[bot] token withheld from git ({}); git stops rather than use another account\n"
 REQUESTER = re.compile(r"[a-z][a-z0-9-]{0,63}")
 REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+OPENSSL, OPENSSL_TIMEOUT_S = "/usr/bin/openssl", 30
+OAEP = ("-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256", "-pkeyopt", "rsa_mgf1_md:sha256")
+BLOCK_HOLDS, BLOCK, MOST_BLOCKS = 318, 384, 8
 REFUSAL_MESSAGE = re.compile(r"Token refused: [^\n]+\.")
 GIT_HELPER_KEY = "credential.https://github.com.helper"
 RUN_MARK, GIT_MARK = "OPENWIZ_AGENT_TOKEN_RUN", "OPENWIZ_AGENT_TOKEN_GIT_AT"
+REVOKE_MARK = "OPENWIZ_AGENT_TOKEN_REVOKE"
 EXEC_MARK = "OPENWIZ_AGENT_TOKEN_EXEC_WAS"
 PATH_MARK = "OPENWIZ_AGENT_TOKEN_PATH_WAS"
 ALLOWED_PROTOCOLS, SSH_STAND_IN = "file:https:ssh", "openwiz-ssh"
@@ -43,7 +53,7 @@ GH_REFUSE = "openwiz-gh-child"
 GH_WITHHELD = "openwiz: openwiz[bot] token withheld from gh ({}); gh stops rather than use another account\n"
 TRANSPORTS = ("git-remote-http", "git-remote-https")
 CURL_TRACES = ("GIT_TRACE_CURL", "GIT_TRACE_CURL_NO_DATA", "GIT_CURL_VERBOSE")
-USAGE = ("agent-token.py start REQUEST | run REQUEST -- COMMAND [ARG...]; "
+USAGE = ("agent-token.py start REQUEST | run REQUEST -- COMMAND [ARG...] | revoke REQUEST; "
          "REQUEST is --requester LABEL --repository OWNER/NAME... [--read]")
 
 
@@ -87,22 +97,73 @@ def ask(argv, request, env):
     return ("bad-answer" if isinstance(message, dict) else "unreachable"), None
 
 
-def check_answer(message, wanted, now):
+def openssl(args, data=b"", fds=()):
+    try:
+        done = subprocess.run([OPENSSL, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={}, pass_fds=fds, timeout=OPENSSL_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def one_time_key():
+    private = openssl(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"])
+    public = openssl(["pkey", "-pubout"], private) if private else None
+    return (private, public.decode("ascii")) if public else (None, None)
+
+
+def opened(sealed, private):
+    try:
+        data = base64.b64decode(sealed, validate=True)
+    except ValueError:
+        return None
+    if not data or len(data) % BLOCK or len(data) > MOST_BLOCKS * BLOCK:
+        return None
+    token = b""
+    for at in range(0, len(data), BLOCK):
+        reader, writer = os.pipe()
+        try:
+            with os.fdopen(writer, "wb") as pipe:
+                pipe.write(private)
+            part = openssl(["pkeyutl", "-decrypt", "-inkey", f"/dev/fd/{reader}", *OAEP],
+                           data[at:at + BLOCK], fds=(reader,))
+        finally:
+            os.close(reader)
+        if not part or (len(part) != BLOCK_HOLDS and at + BLOCK < len(data)):
+            return None
+        token += part
+    try:
+        return token.decode("ascii")
+    except ValueError:
+        return None
+
+
+def check_answer(message, wanted, private):
     if not (isinstance(message, dict) and set(message) == {
-            "schema", "kind", "token", "expires_at", "repositories", "permissions"}):
+            "schema", "kind", "sealed_token", "expires_at", "repositories", "permissions"}):
         return None
     expires_at = message["expires_at"]
     if (message["schema"] != SCHEMA or message["kind"] != "answer"
-            or not isinstance(message["token"], str) or not TOKEN.fullmatch(message["token"])
+            or not isinstance(message["sealed_token"], str)
             or type(expires_at) is not int
-            or not REFRESH_AT_S < expires_at - now <= MAX_LIFETIME_S
             or message["repositories"] != wanted["repositories"]
             or message["permissions"] != wanted["permissions"]):
         return None
-    return message["token"], expires_at
+    token = opened(message["sealed_token"], private)
+    if (not token or not TOKEN.fullmatch(token)
+            or not REFRESH_AT_S < expires_at - int(time.time()) <= MAX_LIFETIME_S):
+        return None
+    return token, expires_at
 
 
 def route(env):
+    if env.get("OPENWIZ_TOKEN_SERVICE_ROUTE") == "actions":
+        repo = env.get("OPENWIZ_TOKEN_SERVICE_REPOSITORY", "")
+        workflow = env.get("OPENWIZ_TOKEN_SERVICE_WORKFLOW") or "mint-workflow.yml"
+        if (not REPOSITORY.fullmatch(repo) or repo.split("/")[1] in (".", "..")
+                or not WORKFLOW_FILE.fullmatch(workflow) or workflow in (".", "..")):
+            return "unreachable", None
+        return None, ("actions", repo, workflow)
     service = env.get("OPENWIZ_TOKEN_SERVICE", "")
     if not service.startswith("/") or any(c in service for c in "'\n\r\0"):
         return "unreachable", None
@@ -115,13 +176,192 @@ def route(env):
     return "unreachable", None
 
 
+def _actions_auth(env):
+    clean = without_inherited(env)
+    clean.pop(LEGACY_APP_KEY, None)
+    token = clean.get("GH_TOKEN") or clean.get("GITHUB_TOKEN") or ""
+    if token:
+        return token.strip()
+    try:
+        done = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=clean, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+
+
+def _actions_http(method, url, auth, base, deadline, body=None, follow_redirect=False, limit=1024 * 1024):
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    backoff = ACTIONS_POLL_S
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, b""
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "OpenWiz-agent-token",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        if auth:
+            headers["Authorization"] = "Bearer " + auth
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with opener.open(req, timeout=min(15.0, max(0.5, remaining))) as resp:
+                raw = resp.read(limit + 1)
+                return (resp.status, raw) if len(raw) <= limit else (None, b"")
+        except urllib.error.HTTPError as err:
+            if follow_redirect and err.code in (301, 302, 303, 307, 308):
+                loc = err.headers.get("Location", "")
+                parts = urllib.parse.urlsplit(loc)
+                base_parts = urllib.parse.urlsplit(base)
+                safe = (parts.scheme == "https" if base == API_BASE
+                        else parts.scheme == "http" and parts.netloc == base_parts.netloc)
+                if not safe:
+                    return None, b""
+                return _actions_http("GET", loc, None, base, deadline, follow_redirect=False, limit=limit)
+            if err.code in (403, 429):
+                retry = err.headers.get("Retry-After", "")
+                wait = float(retry) if retry.isdigit() else backoff
+                backoff = min(backoff * 2, 30.0)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None, b""
+                time.sleep(min(wait, left))
+                continue
+            return err.code, b""
+        except (http.client.HTTPException, OSError, ValueError):
+            return None, b""
+
+
+def _find_actions_run(runs_url, run_title, auth, base, deadline):
+    for page in range(1, ACTIONS_RUN_PAGES + 1):
+        status, raw = _actions_http("GET", f"{runs_url}&page={page}", auth, base, deadline)
+        payload = _parse(raw) if status == 200 else None
+        runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            return None
+        for run in runs:
+            if (isinstance(run, dict) and run.get("display_title") == run_title
+                    and run.get("head_branch") == "main" and run.get("event") == "workflow_dispatch"
+                    and type(run.get("id")) is int and run["id"] > 0):
+                return run
+        if len(runs) < ACTIONS_RUNS_PER_PAGE:
+            break
+    return None
+
+
+def ask_actions(repo, workflow, request, env):
+    import io
+    import zipfile
+    import zlib
+
+    base = revoke_base(env)
+    auth = _actions_auth(env) if base else ""
+    if not base or not auth:
+        return "unreachable", None
+    deadline = time.monotonic() + ACTIONS_TIMEOUT_S
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ACTIONS_RUN_LOOKBACK_S))
+    nonce = secrets.token_hex(16)
+    run_title = f"openwiz-mint-{nonce}"
+    dispatch_url = f"{base}/repos/{repo}/actions/workflows/{workflow}/dispatches"
+    status, _ = _actions_http("POST", dispatch_url, auth, base, deadline,
+                              body={"ref": "main", "inputs": {"request": request.decode("utf-8").strip(),
+                                                              "nonce": nonce}})
+    if status not in (200, 204):
+        return "unreachable", None
+
+    query = urllib.parse.urlencode({
+        "event": "workflow_dispatch", "branch": "main", "per_page": ACTIONS_RUNS_PER_PAGE, "created": f">={since}",
+    })
+    runs_url = f"{base}/repos/{repo}/actions/workflows/{workflow}/runs?{query}"
+    found = None
+    poll = ACTIONS_POLL_S
+    while time.monotonic() < deadline:
+        found = _find_actions_run(runs_url, run_title, auth, base, deadline)
+        if found is not None:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        time.sleep(min(poll, left))
+        poll = min(poll * 1.5, 5.0)
+    if found is None:
+        return "unreachable", None
+
+    run_id = found["id"]
+    run_url = f"{base}/repos/{repo}/actions/runs/{run_id}"
+    while found.get("status") != "completed":
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "unreachable", None
+        time.sleep(min(poll, left))
+        poll = min(poll * 1.5, 5.0)
+        status, raw = _actions_http("GET", run_url, auth, base, deadline)
+        item = _parse(raw) if status == 200 else None
+        if not isinstance(item, dict):
+            return "unreachable", None
+        found = item
+    if found.get("conclusion") != "success":
+        return "unreachable", None
+
+    status, raw = _actions_http("GET", f"{base}/repos/{repo}/actions/runs/{run_id}/artifacts", auth, base, deadline)
+    payload = _parse(raw) if status == 200 else None
+    matches = [a for a in (payload.get("artifacts") if isinstance(payload, dict) else [])
+               if isinstance(a, dict) and a.get("name") == nonce and not a.get("expired")
+               and type(a.get("id")) is int and a["id"] > 0]
+    if len(matches) != 1:
+        return "unreachable", None
+    artifact_url = f"{base}/repos/{repo}/actions/artifacts/{matches[0]['id']}"
+    try:
+        dl_status, zip_bytes = _actions_http(
+            "GET", f"{artifact_url}/zip", auth, base, deadline,
+            follow_redirect=True, limit=ACTIONS_ARTIFACT_LIMIT)
+    finally:
+        delete_status, _ = _actions_http("DELETE", artifact_url, auth, base, time.monotonic() + 15.0)
+    if dl_status != 200 or delete_status != 204:
+        return "unreachable", None
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            infos = zf.infolist()
+            if len(infos) != 1 or infos[0].filename != "answer.json" or infos[0].file_size > ACTIONS_ARTIFACT_LIMIT:
+                return "bad-answer", None
+            content = zf.read(infos[0])
+    except (zipfile.BadZipFile, zlib.error, OSError, ValueError):
+        return "bad-answer", None
+    if len(content) > ACTIONS_ARTIFACT_LIMIT:
+        return "bad-answer", None
+    message = _parse(content)
+    if not isinstance(message, dict):
+        return "bad-answer", None
+    if (set(message) == {"schema", "kind", "refusal", "message"}
+            and message["schema"] == SCHEMA and message["kind"] == "refusal"
+            and isinstance(message["refusal"], str) and message["refusal"] in REFUSALS
+            and isinstance(message["message"], str) and REFUSAL_MESSAGE.fullmatch(message["message"])):
+        return message["refusal"], None
+    return None, message
+
+
 def mint(argv, wanted, env):
-    request = json.dumps({"schema": SCHEMA, "kind": "request", **wanted}).encode() + b"\n"
-    call_env = {k: v for k, v in env.items() if k not in ("GH_TOKEN", LEGACY_APP_KEY)}
-    reason, message = ask(argv, request, call_env)
+    private, answer_key = one_time_key()
+    if not private:
+        return "unreachable", None, None
+    request = json.dumps({"schema": SCHEMA, "kind": "request", "answer_key": answer_key, **wanted}).encode() + b"\n"
+    if isinstance(argv, tuple) and argv and argv[0] == "actions":
+        reason, message = ask_actions(argv[1], argv[2], request, env)
+    else:
+        call_env = {k: v for k, v in env.items() if k not in ("GH_TOKEN", LEGACY_APP_KEY)}
+        reason, message = ask(argv, request, call_env)
     if reason:
         return reason, None, None
-    got = check_answer(message, wanted, int(time.time()))
+    got = check_answer(message, wanted, private)
     return ("bad-answer", None, None) if got is None else (None, *got)
 
 
@@ -258,25 +498,59 @@ def cache_name(wanted):
     return f"token-{digest[:32]}.json"
 
 
-def token_for(private, wanted, env):
+def token_for(private, wanted, env, snapshot=None):
     name = cache_name(wanted)
     reason, argv = route(env)
     if not reason:
-        held = private.read(name)
-        if (usable(held, int(time.time())) and held.get("repositories") == wanted["repositories"]
-                and held.get("permissions") == wanted["permissions"]):
-            return held["token"], held["expires_at"]
+        with locked(private):
+            held = private.read(name)
+            if (usable(held, int(time.time())) and held.get("repositories") == wanted["repositories"]
+                    and held.get("permissions") == wanted["permissions"]):
+                if snapshot:
+                    write_new(private, snapshot, {"token": held["token"], "expires_at": held["expires_at"],
+                                                  "request": name})
+                return held["token"], held["expires_at"]
         reason, token, expires_at = mint(argv, wanted, env)
+    stored = True
+    with locked(private):
+        if reason:
+            retire(private, name)
+        else:
+            drop(private, name, name, retire=False)
+            try:
+                private.write(name, {"token": token, "expires_at": expires_at, **wanted})
+                if snapshot:
+                    write_new(private, snapshot, {"token": token, "expires_at": expires_at, "request": name})
+            except OSError:
+                stored = False
+        kept = list(kept_tokens(private, name))
+    base = revoke_base(env)
+    if not stored:
+        target = private if os.fstat(private.fd).st_nlink else recovery(env)
+        saved = findable(target, name, token, expires_at)
+        try:
+            failed = revoke_held(target if saved else None, base, token)
+        finally:
+            if target and target is not private:
+                os.close(target.fd)
+        if failed:
+            again = recovery(env)
+            saved = findable(again, name, token, expires_at)
+            if again:
+                os.close(again.fd)
+        left = "; the token is kept for a later revoke" if saved else ": suspend the installation"
+        raise Refused("the private token directory went away, so the new token "
+                      + (f"was not revoked ({failed}){left}" if failed else "was revoked"))
+    for held in kept:
+        revoke_held(private, base, held)
     if reason:
-        private.unlink(name)
         sys.stderr.write(NOTE.format(reason))
         return None, None
-    private.write(name, {"token": token, "expires_at": expires_at, **wanted})
     return token, expires_at
 
 
 def configured(env):
-    return bool(env.get("OPENWIZ_TOKEN_SERVICE"))
+    return bool(env.get("OPENWIZ_TOKEN_SERVICE")) or env.get("OPENWIZ_TOKEN_SERVICE_ROUTE") == "actions"
 
 
 def parse_request(args):
@@ -319,6 +593,7 @@ def without_inherited(env):
     if RUN_MARK not in child:
         return child
     child.pop(RUN_MARK)
+    child.pop(REVOKE_MARK, None)
     child.pop("GH_TOKEN", None)
     for key, mark in GUARDED:
         was = child.pop(mark, "")
@@ -350,15 +625,23 @@ def run(args, env):
     if not configured(env):
         return execute(command, env)
     no_legacy_app_key(env)
+    close_channel(env)
     private = Private(env, create=True)
-    token, expires_at = token_for(private, wanted, env)
+    name = reserve(private, cache_name(wanted))
+    try:
+        token, expires_at = token_for(private, wanted, env, snapshot=name)
+    except (Refused, FileExistsError) as error:
+        private.unlink(slot_name(name))
+        if isinstance(error, Refused):
+            raise
+        raise Refused("another run's token copy has this run's name, so no openwiz[bot] token is handed over")
     child = without_inherited(env)
     if not token:
+        private.unlink(slot_name(name))
         return execute(command, child)
-    name = f"run-{secrets.token_hex(16)}.json"
     snapshot = os.path.join(private.path, name)
-    private.write(name, {"token": token, "expires_at": expires_at})
-    farm = None
+    cache, held = cache_name(wanted), {"token": token, "expires_at": expires_at}
+    farm = channel = None
     try:
         farm, real_gh = exec_folder(private, child)
         folder = os.path.join(private.path, farm)
@@ -380,11 +663,21 @@ def run(args, env):
             child[f"GIT_CONFIG_KEY_{count + offset}"] = GIT_HELPER_KEY
             child[f"GIT_CONFIG_VALUE_{count + offset}"] = value
         child.pop("GH_TOKEN", None)
-        child.update({"GIT_CONFIG_COUNT": str(count + 2), RUN_MARK: snapshot, GIT_MARK: str(count)})
-        return execute(command, child, wait=True)
+        channel = Channel(lambda request: run_revoke(private, env, cache, held, request))
+        child.update({"GIT_CONFIG_COUNT": str(count + 2), RUN_MARK: snapshot, GIT_MARK: str(count),
+                      REVOKE_MARK: str(channel.theirs.fileno())})
+        return execute(command, child, wait=True, keep=channel.theirs.fileno())
     finally:
-        private.unlink(name)
+        if channel:
+            channel.stop()
+        with locked(private):
+            retired = drop(private, name, cache, retire=False)
+        if retired:
+            revoke_held(private, revoke_base(env), retired)
+        elif held["token"] and held["expires_at"] > time.time() and not os.fstat(private.fd).st_nlink:
+            rescue(env, cache, held)
         private.unlink(gh_binding(name))
+        private.unlink(slot_name(name))
         if farm:
             private.remove_folder(farm)
 
@@ -449,17 +742,68 @@ def exec_folder(private, child):
 
 def gh_identity(path):
     info = os.stat(path)
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
-            or info.st_mode & 0o022):
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
         return None
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    identity = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    if info.st_uid in (0, os.getuid()):
+        return identity
+    if not sys.platform.startswith("linux"):
+        return None
+    if not isinstance(path, int):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        try:
+            return gh_identity(fd) if _root_only_path_to(path, os.fstat(fd)) else None
+        finally:
+            os.close(fd)
+    try:
+        if not _root_only_path_to(os.readlink(f"/proc/self/fd/{path}"), info):
+            return None
+        return identity + [_gh_bytes(path, None)]
+    except OSError:
+        return None
 
 
-def execute(command, env, wait=False):
+def _root_only_path_to(path, info):
+    entry = owner_only_gh_path(path, uid=0)
+    found = os.lstat(entry) if entry else None
+    return bool(found) and (found.st_dev, found.st_ino) == (info.st_dev, info.st_ino)
+
+
+def _gh_bytes(fd, copy):
+    hashed, offset = hashlib.sha256(), 0
+    while chunk := os.pread(fd, 1 << 20, offset):
+        hashed.update(chunk)
+        offset += len(chunk)
+        while copy is not None and chunk:
+            chunk = chunk[os.write(copy, chunk):]
+    return hashed.hexdigest()
+
+
+def sealed_gh(fd, digest):
+    add_seals, get_seals = getattr(fcntl, "F_ADD_SEALS", 1033), getattr(fcntl, "F_GET_SEALS", 1034)
+    seals = (getattr(fcntl, "F_SEAL_SHRINK", 2) | getattr(fcntl, "F_SEAL_GROW", 4)
+             | getattr(fcntl, "F_SEAL_WRITE", 8) | getattr(fcntl, "F_SEAL_SEAL", 1))
+    copy = os.memfd_create("openwiz-gh", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        _gh_bytes(fd, copy)
+        fcntl.fcntl(copy, add_seals, seals)
+        sealed = os.open(f"/proc/self/fd/{copy}", os.O_RDONLY)
+    finally:
+        os.close(copy)
+    try:
+        if fcntl.fcntl(sealed, get_seals) & seals == seals and _gh_bytes(sealed, None) == digest:
+            return sealed
+    except OSError:
+        pass
+    os.close(sealed)
+    return None
+
+
+def execute(command, env, wait=False, keep=None):
     try:
         if not wait:
             os.execvpe(command[0], command, env)
-        child = subprocess.Popen(command, env=env)
+        child = subprocess.Popen(command, env=env, pass_fds=() if keep is None else (keep,))
     except OSError:
         raise Refused("cannot run the command")
     signal.signal(signal.SIGTERM, lambda number, frame: child.send_signal(number))
@@ -529,7 +873,7 @@ def snapshot_token(snapshot, env, check=only_git_transport):
         return "no private directory", None
     name = os.path.basename(snapshot)
     if (snapshot != env.get(RUN_MARK) or os.path.dirname(snapshot) != private.path
-            or not re.fullmatch(r"run-[0-9a-f]{32}\.json", name)):
+            or not SNAPSHOT.fullmatch(name)):
         return "not this run's helper", None
     reason = check(snapshot, env)
     if reason:
@@ -568,7 +912,7 @@ def bound_gh(real, refuse, env):
         private = Private(env, create=False)
     except Refused:
         return "no private directory", None
-    if os.path.dirname(snapshot) != private.path or not re.fullmatch(r"run-[0-9a-f]{32}\.json", name):
+    if os.path.dirname(snapshot) != private.path or not SNAPSHOT.fullmatch(name):
         return "not this run's gh", None
     bound = private.read(gh_binding(name))
     if not (isinstance(bound, dict) and bound.get("gh") == real and bound.get("refuse") == refuse):
@@ -581,12 +925,21 @@ def bound_gh(real, refuse, env):
     except OSError:
         return "the gh this run chose cannot be opened to check", None
     try:
-        same = gh_identity(fd) == bound.get("identity")
+        current = gh_identity(fd)
     except OSError:
-        same = False
-    if not same:
+        current = None
+    if current is None or current != bound.get("identity"):
         os.close(fd)
         return "the gh this run chose was changed", None
+    if len(current) == 5:
+        try:
+            sealed = sealed_gh(fd, current[4])
+        except OSError:
+            sealed = None
+        os.close(fd)
+        if sealed is None:
+            return "the gh this run chose was changed", None
+        fd = sealed
     return None, (fd, path)
 
 
@@ -594,10 +947,10 @@ def owner_only_directory(info, uid):
     return stat.S_ISDIR(info.st_mode) and info.st_uid in (0, uid) and not info.st_mode & 0o022
 
 
-def owner_only_gh_path(path):
+def owner_only_gh_path(path, uid=None):
     if not path.startswith("/"):
         return None
-    uid = os.getuid()
+    uid = os.getuid() if uid is None else uid
     folder = "/"
     remaining = path[1:]
     symlinks = 0
@@ -634,10 +987,18 @@ def owner_only_gh_path(path):
 
 
 def exec_gh(fd, path, args, env):
+    sealed = False
     if sys.platform.startswith("linux"):
         os.set_inheritable(fd, True)
         path = f"/proc/self/fd/{fd}"
-    os.execve(path, args, env)
+        sealed = os.readlink(path).startswith("/memfd:")
+    try:
+        os.execve(path, args, env)
+    except OSError:
+        if sealed:
+            raise Refused("cannot run gh's sealed in-memory copy: this kernel or sandbox does not allow "
+                          "executable memfds (vm.memfd_noexec, seccomp or a security module)") from None
+        raise
 
 
 def gh(args, env):
@@ -676,14 +1037,397 @@ def gh_checked(fd, path, refuse, args, env):
         raise Refused("cannot run gh")
 
 
+API_BASE = "https://api.github.com"
+NOT_REVOKED = "openwiz: openwiz[bot] token not revoked ({}); the token is kept for a later revoke\n"
+NO_TOKEN = "openwiz: openwiz[bot] token not revoked (no token found)\n"
+SNAPSHOT = re.compile(r"run-(?:[0-9a-f]{32}|[0-9a-f]{16}-[0-9a-f]{16})\.json")
+REVOKE_REASONS = ("GitHub refused", "GitHub unreachable", "not the GitHub API", "no token found")
+
+
+def revoke_base(env):
+    base = env.get("OPENWIZ_GITHUB_API_BASE", API_BASE)
+    if base == API_BASE:
+        return base
+    try:
+        parts = urllib.parse.urlsplit(base)
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme == "http" and port and parts.netloc == f"127.0.0.1:{port}"
+            and not (parts.path or parts.query or parts.fragment)):
+        return base
+    return None
+
+
+@contextlib.contextmanager
+def locked(private):
+    fcntl.flock(private.fd, fcntl.LOCK_EX)
+    try:
+        yield
+    finally:
+        fcntl.flock(private.fd, fcntl.LOCK_UN)
+
+
+def token_of(held):
+    if (isinstance(held, dict) and isinstance(held.get("token"), str)
+            and TOKEN.fullmatch(held["token"]) and type(held.get("expires_at")) is int):
+        return held["token"]
+    return None
+
+
+def live_token(held):
+    return token_of(held) if token_of(held) and held["expires_at"] > time.time() else None
+
+
+def listed(private):
+    try:
+        return sorted(os.listdir(private.fd))
+    except OSError:
+        return []
+
+
+def peek(private, name):
+    try:
+        return private.read(name)
+    except OSError:
+        return None
+
+
+def holders(private, token):
+    return [name for name in listed(private) if re.fullmatch(r"(token|kept|run)-[0-9a-f-]+\.json", name)
+            and live_token(peek(private, name)) == token]
+
+
+def kept_name(cache):
+    return f"kept-{cache[len('token-'):-len('.json')]}-{secrets.token_hex(16)}.json"
+
+
+def drop(private, name, cache, retire):
+    try:
+        os.stat(name, dir_fd=private.fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    held = private.read(name)
+    token = live_token(held)
+    expired = token_of(held) and not token
+    others = [found for found in holders(private, token) if found != name] if token else []
+    if expired or any(found.startswith("kept-") for found in others) or (others and not retire):
+        private.unlink(name)
+        return None
+    os.rename(name, kept_name(cache), src_dir_fd=private.fd, dst_dir_fd=private.fd)
+    return token
+
+
+def kept_tokens(private, cache):
+    kept = re.compile(f"kept-{cache[len('token-'):-len('.json')]}-[0-9a-f]{{32}}\\.json")
+    found = {}
+    for name in filter(kept.fullmatch, listed(private)):
+        held = peek(private, name)
+        if live_token(held):
+            found.setdefault(held["token"], held["expires_at"])
+    return found
+
+
+def snapshot_prefix(cache):
+    return "run-" + cache[len("token-"):][:16] + "-"
+
+
+def slot_name(snapshot):
+    return "slot-" + snapshot[len("run-"):-len(".json")]
+
+
+def reserve(private, cache):
+    for _ in range(8):
+        name = f"{snapshot_prefix(cache)}{secrets.token_hex(8)}.json"
+        try:
+            os.close(os.open(slot_name(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                             dir_fd=private.fd))
+            return name
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    raise Refused("cannot reserve a name for this run's token copy, so no openwiz[bot] token is handed over")
+
+
+def write_new(private, name, value):
+    temporary = f".tmp-{secrets.token_hex(8)}"
+    private.write(temporary, value)
+    try:
+        os.link(temporary, name, src_dir_fd=private.fd, dst_dir_fd=private.fd)
+    finally:
+        private.unlink(temporary)
+
+
+def retire(private, cache):
+    moved, failed = [], None
+
+    def set_aside(name):
+        nonlocal failed
+        kept = kept_name(cache)
+        try:
+            os.rename(name, kept, src_dir_fd=private.fd, dst_dir_fd=private.fd)
+            moved.append(kept)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            failed = failed or error
+
+    set_aside(cache)
+    snapshots = [name for name in listed(private) if SNAPSHOT.fullmatch(name)]
+    for name in snapshots:
+        if name.startswith(snapshot_prefix(cache)):
+            set_aside(name)
+    for name in snapshots:
+        held = None if name.startswith(snapshot_prefix(cache)) else peek(private, name)
+        if isinstance(held, dict) and held.get("request") == cache:
+            set_aside(name)
+    for kept in moved:
+        held = peek(private, kept)
+        token = live_token(held)
+        others = [found for found in holders(private, token) if found != kept] if token else []
+        if (token_of(held) and not token) or any(found.startswith("kept-") for found in others):
+            private.unlink(kept)
+    if failed:
+        raise failed
+
+
+def keep(private, cache, token, expires_at):
+    if any(name.startswith("kept-") for name in holders(private, token)):
+        return False
+    private.write(kept_name(cache), {"token": token, "expires_at": expires_at})
+    return True
+
+
+def findable(private, cache, token, expires_at):
+    if not private:
+        return False
+    try:
+        with locked(private):
+            keep(private, cache, token, expires_at)
+            return token in kept_tokens(private, cache)
+    except OSError:
+        return False
+
+
+def revoke_held(private, base, token):
+    reason = revoke_call(base, token) if base else "not the GitHub API"
+    if not reason and private:
+        with locked(private):
+            for name in holders(private, token):
+                private.unlink(name)
+    return reason
+
+
+def revoke_call(base, token):
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(base + "/installation/token", method="DELETE", headers={
+        "Accept": "application/vnd.github+json", "Authorization": "Bearer " + token,
+        "User-Agent": "OpenWiz-agent-token", "X-GitHub-Api-Version": "2022-11-28"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=TIMEOUT_S) as response:
+            return None if response.status == 204 else "GitHub refused"
+    except urllib.error.HTTPError:
+        return "GitHub refused"
+    except (OSError, ValueError):
+        return "GitHub unreachable"
+
+
+def revoke_request(private, base, cache, held=None):
+    found = {}
+    if private:
+        with locked(private):
+            retire(private, cache)
+            if held:
+                keep(private, cache, *held)
+            found = kept_tokens(private, cache)
+    if held:
+        found.setdefault(*held)
+    if not found:
+        return "no token found"
+    failed = None
+    for token in found:
+        failed = revoke_held(private, base, token) or failed
+    return failed
+
+
+def recovery(env):
+    try:
+        return Private(env, create=True)
+    except (Refused, OSError):
+        return None
+
+
+def run_revoke(private, env, cache, held, request):
+    if request != cache:
+        return "other"
+    base = revoke_base(env)
+    if base is None:
+        return "not the GitHub API"
+    target = private if os.fstat(private.fd).st_nlink else recovery(env)
+    live = (held["token"], held["expires_at"]) if held["token"] and held["expires_at"] > time.time() else None
+    try:
+        reason = revoke_request(target, base, cache, live)
+    except OSError:
+        reason = revoke_request(None, base, cache, live)
+    finally:
+        if target and target is not private:
+            os.close(target.fd)
+    if not reason:
+        held["token"] = None
+    return reason or "ok"
+
+
+def rescue(env, cache, held):
+    target, elsewhere = recovery(env), False
+    if target:
+        try:
+            with locked(target):
+                elsewhere = not keep(target, cache, held["token"], held["expires_at"])
+        except OSError:
+            pass
+    if not elsewhere:
+        revoke_held(target, revoke_base(env), held["token"])
+    if target:
+        os.close(target.fd)
+
+
+class Channel:
+
+    def __init__(self, serve):
+        import socket
+        import threading
+
+        self.mine, self.theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.theirs.set_inheritable(True)
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.loop, args=(serve,), daemon=True)
+        self.thread.start()
+
+    def loop(self, serve):
+        import socket
+
+        while True:
+            try:
+                message, fds, _, _ = socket.recv_fds(self.mine, 1024, 1)
+            except OSError:
+                return
+            if not fds:
+                if self.stopping.is_set():
+                    return
+                continue
+            try:
+                reply = socket.socket(fileno=fds[0])
+            except OSError:
+                os.close(fds[0])
+                continue
+            with reply:
+                try:
+                    reply.sendall(serve(message.decode("ascii", "replace")).encode())
+                except OSError:
+                    pass
+
+    def stop(self):
+        self.stopping.set()
+        self.theirs.send(b"")
+        self.thread.join()
+        self.mine.close()
+        self.theirs.close()
+
+
+def close_channel(env):
+    raw = env.get(REVOKE_MARK, "")
+    if RUN_MARK in env and raw.isdigit():
+        try:
+            if stat.S_ISSOCK(os.fstat(int(raw)).st_mode):
+                os.close(int(raw))
+        except (OSError, OverflowError):
+            pass
+
+
+def ask_run(env, cache):
+    import socket
+
+    raw = env.get(REVOKE_MARK, "")
+    if RUN_MARK not in env or not raw.isdigit():
+        return None
+    try:
+        channel = socket.socket(fileno=os.dup(int(raw)))
+    except (OSError, OverflowError):
+        return None
+    with channel:
+        if channel.family != socket.AF_UNIX or channel.type != socket.SOCK_DGRAM:
+            return None
+        mine, theirs = socket.socketpair()
+        answer = b""
+        with mine:
+            try:
+                with theirs:
+                    socket.send_fds(channel, [cache.encode()], [theirs.fileno()])
+                while chunk := mine.recv(1024):
+                    answer += chunk
+            except OSError:
+                return None
+    answer = answer.decode("ascii", "replace")
+    return "" if answer == "ok" else answer if answer in REVOKE_REASONS else None
+
+
+def revoke(args, env):
+    wanted, rest = parse_request(args)
+    if rest is not None:
+        raise Refused(f"usage: {USAGE}")
+    base = revoke_base(env)
+    if base is None:
+        sys.stderr.write(NOT_REVOKED.format("not the GitHub API"))
+        return 1
+    cache = cache_name(wanted)
+    reason = ask_run(env, cache)
+    if reason is None:
+        try:
+            private = Private(env, create=False)
+        except Refused as error:
+            if isinstance(error.__context__, FileNotFoundError):
+                sys.stderr.write(NO_TOKEN)
+            else:
+                sys.stderr.write(f"openwiz: openwiz[bot] token not revoked ({error})\n")
+            return 1
+        try:
+            reason = revoke_request(private, base, cache)
+        finally:
+            os.close(private.fd)
+    else:
+        try:
+            private = Private(env, create=False)
+        except Refused:
+            private = None
+        if private:
+            try:
+                with locked(private):
+                    retire(private, cache)
+            except OSError:
+                pass
+            finally:
+                os.close(private.fd)
+    if reason:
+        sys.stderr.write(NO_TOKEN if reason == "no token found" else NOT_REVOKED.format(reason))
+        return 1
+    return 0
+
+
 def main(argv):
-    commands = {"start": start, "run": run, "credential": credential, "transport": transport, "gh": gh}
+    commands = {"start": start, "run": run, "credential": credential, "transport": transport, "gh": gh,
+                "revoke": revoke}
     try:
         if not argv or argv[0] not in commands:
             raise Refused(f"usage: {USAGE}")
         environ = os.environ
         names = set(environ)
-        if LEGACY_APP_KEY in names and "OPENWIZ_TOKEN_SERVICE" in names and environ["OPENWIZ_TOKEN_SERVICE"]:
+        if LEGACY_APP_KEY in names and (
+                ("OPENWIZ_TOKEN_SERVICE" in names and environ["OPENWIZ_TOKEN_SERVICE"])
+                or ("OPENWIZ_TOKEN_SERVICE_ROUTE" in names and environ["OPENWIZ_TOKEN_SERVICE_ROUTE"] == "actions")):
             no_legacy_app_key(names)
         return commands[argv[0]](list(argv[1:]), dict(environ))
     except Refused as error:

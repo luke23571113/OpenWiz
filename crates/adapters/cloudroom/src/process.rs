@@ -154,33 +154,7 @@ fn execute_with_read_timeout(
         return Err(Failure::Source(SourceError::TimedOut { after_ms: 0 }));
     }
     let resolved = crate::locate::programs(program).map_err(Failure::Source)?;
-    if Instant::now() >= stop_at {
-        return Err(Failure::Source(SourceError::TimedOut {
-            after_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        }));
-    }
-    let mut spawned = None;
-    for program in &resolved {
-        match scrub(&mut Command::new(program))
-            .args(invocation.argv())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => {
-                spawned = Some(child);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
-            Err(_) => break,
-        }
-    }
-    let mut child = spawned.ok_or_else(|| {
-        Failure::Source(SourceError::Unavailable {
-            detail: "room-cli could not be started".to_owned(),
-        })
-    })?;
+    let mut child = launch(&resolved, invocation, started, stop_at)?;
     let stdout = collect(child.stdout.take(), MAX_STDOUT_BYTES);
     let stderr = collect(child.stderr.take(), MAX_STDERR_BYTES);
     let timed_out = || {
@@ -243,6 +217,41 @@ fn execute_with_read_timeout(
     Err(Failure::Exited {
         exit_code: status.code(),
         stderr: err,
+    })
+}
+
+fn launch(
+    resolved: &[std::path::PathBuf],
+    invocation: &Invocation,
+    started: Instant,
+    stop_at: Instant,
+) -> Result<Child, Failure> {
+    let mut spawned = None;
+    for program in resolved {
+        if Instant::now() >= stop_at {
+            return Err(Failure::Source(SourceError::TimedOut {
+                after_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            }));
+        }
+        match scrub(&mut Command::new(program))
+            .args(invocation.argv())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            Err(_) => break,
+        }
+    }
+    spawned.ok_or_else(|| {
+        Failure::Source(SourceError::Unavailable {
+            detail: "room-cli could not be started".to_owned(),
+        })
     })
 }
 
@@ -339,5 +348,137 @@ mod scrub_tests {
             assert!(!is_scrubbed(name), "{name}");
         }
         assert!(is_scrubbed_bytes(b"BB_\xff"));
+    }
+
+    struct PrivateDir(std::path::PathBuf);
+
+    impl PrivateDir {
+        fn new(label: &str) -> Self {
+            use std::os::unix::fs::DirBuilderExt;
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            loop {
+                let path = std::env::temp_dir().join(format!(
+                    "openwiz-2564-{label}-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::SeqCst)
+                ));
+                match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return Self(path),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("private fixture directory: {e}"),
+                }
+            }
+        }
+
+        fn file(&self, name: &str, text: &str, mode: u32) -> std::path::PathBuf {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt;
+            let path = self.0.join(name);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&path)
+                .and_then(|mut f| f.write_all(text.as_bytes()))
+                .unwrap();
+            path
+        }
+    }
+
+    impl Drop for PrivateDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const PROBE: &str = "OPENWIZ_SYN_2564_PROBE";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_loses_thread_context_and_keeps_the_server_address() {
+        let dir = PrivateDir::new("scrub");
+        dir.file(
+            "room-cli",
+            "#!/bin/sh\n/bin/cat /proc/$$/environ > \"${0%/*}/seen\"\n",
+            0o700,
+        );
+        let parent = dir.file(
+            "probe-parent",
+            r#"#!/bin/sh
+exec /usr/bin/env -i \
+    ROOM_THREAD_ID=thr_syn_2564 ROOM_PROJECT_ID=prj_syn_2564 BB_THREAD_ID=thr_syn_2564 \
+    ROOM_SERVER_URL=http://127.0.0.1:9 SYN_KEPT=synthetic \
+    "BB_$(printf '\377')=synthetic" "OPENWIZ_SYN_2564_PROBE=${0%/*}" \
+    "$OPENWIZ_SYN_2564_TEST_EXE" --exact process::scrub_tests::scrub_probe --nocapture
+"#,
+            0o700,
+        );
+        let out = Command::new(parent)
+            .env_clear()
+            .env(
+                "OPENWIZ_SYN_2564_TEST_EXE",
+                std::env::current_exe().unwrap(),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seen = std::fs::read(dir.0.join("seen")).unwrap();
+        let mut child: Vec<String> = seen
+            .split(|b| *b == 0)
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| String::from_utf8_lossy(pair).into())
+            .collect();
+        child.sort();
+        assert_eq!(
+            child,
+            [
+                format!("{PROBE}={}", dir.0.display()),
+                "ROOM_SERVER_URL=http://127.0.0.1:9".into(),
+                "SYN_KEPT=synthetic".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn scrub_probe() {
+        let Some(dir) = std::env::var_os(PROBE) else {
+            return;
+        };
+        let program = std::path::PathBuf::from(dir).join("room-cli");
+        let invocation = Invocation::ThreadList {
+            include_hidden: false,
+            include_archived: false,
+        };
+        run(
+            &program,
+            &invocation,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_launch_deadline_is_checked_before_each_candidate() {
+        let dir = PrivateDir::new("denied");
+        let denied = dir.file("room-cli", "#!/bin/sh\nexit 0\n", 0o600);
+        let candidates = vec![denied; 2048];
+        let invocation = Invocation::ThreadList {
+            include_hidden: false,
+            include_archived: false,
+        };
+        let budget = Duration::from_millis(20);
+        let started = Instant::now();
+        let result = launch(&candidates, &invocation, started, started + budget);
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(result, Err(Failure::Source(SourceError::TimedOut { .. }))),
+            "after {elapsed:?}"
+        );
     }
 }
