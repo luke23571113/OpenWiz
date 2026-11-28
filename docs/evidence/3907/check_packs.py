@@ -12,6 +12,11 @@ PACKS = ROOT / "personas"
 CHECKER = ROOT / "tools" / "personas" / "check_personas.py"
 MINE = ("drill-sergeant", "hype-coach", "zen-monk")
 FILES = ("persona.json", "theme.json")
+BRANDS_FOUND_IN_REVIEW = ("RallyBright",)
+
+
+def plain(name):
+    return "".join(c for c in name.casefold() if c.isalnum())
 
 
 def check(root):
@@ -63,6 +68,15 @@ class CharacterPacks(unittest.TestCase):
         for field in ("name", "vibe", "greeting"):
             values = [read(pack, "persona.json")[field].casefold() for pack in shipped]
             self.assertEqual(len(set(values)), len(shipped), f"each pack needs its own {field}")
+        names = [plain(read(pack, "persona.json")["name"]) for pack in shipped]
+        self.assertEqual(len(set(names)), len(shipped), "names may not differ only by spacing or case")
+
+    def test_names_avoid_brands_even_with_spacing_or_case_changed(self):
+        taken = {plain(name) for name in BRANDS_FOUND_IN_REVIEW}
+        for name in ("Rally Bright", "rally-bright", "RALLYBRIGHT"):
+            self.assertIn(plain(name), taken, f"the check must catch {name!r}")
+        for pack in MINE:
+            self.assertNotIn(plain(read(pack, "persona.json")["name"]), taken, f"{pack} needs an original name")
 
     def test_themes_carry_both_cues_quietly_and_readable_colours(self):
         for pack in MINE:
