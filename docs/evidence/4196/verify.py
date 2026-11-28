@@ -1,5 +1,3 @@
-"""Check that the two documentation targets are PNGs at their specified widths."""
-
 import struct
 from pathlib import Path
 
