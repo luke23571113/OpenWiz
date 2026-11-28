@@ -1118,6 +1118,38 @@ def load_tests(loader, tests, pattern):
 
 from test_export_review import ExportFindings
 
+
+def prioritize_tests(tests):
+    return list(tests)
+
+
+class ReleaseRunner(unittest.TestCase):
+    def test_scheduler_starts_slowest_suites_first_without_dropping_tests(self):
+        tests = collect_tests()
+        ordered = prioritize_tests(tests)
+        self.assertEqual(len(ordered), len(tests))
+        self.assertEqual({t.id() for t in ordered}, {t.id() for t in tests})
+        positions = {t.id(): index for index, t in enumerate(ordered)}
+        rehearsal = "test_candidate.Rehearsal.test_2451_a_red_missing_or_unbound_rehearsal_blocks_evaluate_and_publish"
+        self.assertLess(positions[rehearsal], 8, f"slowest rehearsal test queued at position {positions[rehearsal]}")
+        for fast in (t.id() for t in ordered if ".ExportFindings." in t.id()):
+            self.assertLess(positions[rehearsal], positions[fast])
+
+
+def collect_tests():
+    tests = [test for case in (ReleaseCheck, ExportFindings, ReleaseRunner)
+             for test in unittest.defaultTestLoader.loadTestsFromTestCase(case)]
+    import test_backfill, test_candidate, test_entry, test_help, test_publish, test_open, test_review
+
+    def flat(suite):
+        for item in suite:
+            yield from (flat(item) if isinstance(item, unittest.TestSuite) else (item,))
+    for module in (test_entry, test_help, test_publish, test_backfill, test_open, test_review, live_smoke_receipts(),
+                   test_candidate):
+        tests += list(flat(unittest.defaultTestLoader.loadTestsFromModule(module)))
+    return tests
+
+
 def cpus():
     count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
     try:
@@ -1132,16 +1164,7 @@ def cpus():
 def main():
     if len(sys.argv) > 1:
         unittest.main(verbosity=2)
-    tests = [test for case in (ReleaseCheck, ExportFindings)
-             for test in unittest.defaultTestLoader.loadTestsFromTestCase(case)]
-    import test_backfill, test_candidate, test_entry, test_help, test_publish, test_open, test_review
-
-    def flat(suite):
-        for item in suite:
-            yield from (flat(item) if isinstance(item, unittest.TestSuite) else (item,))
-    for module in (test_entry, test_help, test_publish, test_backfill, test_open, test_review, live_smoke_receipts(),
-                   test_candidate):
-        tests += list(flat(unittest.defaultTestLoader.loadTestsFromModule(module)))
+    tests = prioritize_tests(collect_tests())
     if not tests:
         print("no release proofs found", file=sys.stderr)
         return 1
