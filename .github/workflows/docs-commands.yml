@@ -1,0 +1,27 @@
+name: Docs commands
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  docs-commands:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify a broken example is rejected
+        run: |
+          probe=$(mktemp --suffix=.md)
+          trap 'unlink "$probe"' EXIT
+          printf '%s\n' '```sh' 'exit 7' '```' > "$probe"
+          status=0
+          output=$(python3 -I tools/docs-commands/docs_commands.py "$probe") || status=$?
+          printf '%s\n' "$output"
+          test "$status" -eq 1
+          test "$output" = "FAIL $probe:1 (exit 7)"
+      - name: Check README and documentation
+        run: |
+          mapfile -d '' docs < <(git ls-files -z -- 'docs/*.md')
+          python3 -I tools/docs-commands/docs_commands.py README.md "${docs[@]}"
