@@ -271,6 +271,9 @@ class Settings(unittest.TestCase):
                     else:
                         node[key] = form.format(secret)
                     found = errors(doc, self.schema, self.schema)
+                    if where[0] == "roles":
+                        self.assertTrue(any(line.startswith("$.roles.builder") for line in found), found)
+                        found = errors(node, {"$ref": "#/$defs/choice"}, self.schema, "$.roles.builder")
                     self.assertTrue(any(line.startswith(at) for line in found), found)
 
     def test_a_path_never_leaves_its_root(self):

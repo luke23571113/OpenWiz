@@ -202,10 +202,13 @@ section changed.
    `reserved`. Fixtures: `reserved-in-role.json`, `reserved-in-fallback.json`.
 5. **No key value.** No key or token value appears anywhere: every free
    string, key names included, refuses the schema's `no_key` shapes, and a
-   key row has no `value` field. A long name is refused only as a run of 40
-   or more letters, digits, `+` or `=`; a `-` or `_` breaks the run, so a
-   long hyphenated repository, model or variable name is accepted. Fixtures:
-   `key-shaped-value.json`, `unknown-field.json`.
+   key row has no `value` field. A run of 40 or more letters, digits, `+`,
+   `=`, `-` or `_` is refused when one of its parts between a `-` or `_`
+   has 24 or more characters, or has a lowercase letter before an uppercase
+   one: that is a base64url credential's shape. A long name made of short
+   one-case words, such as a hyphenated repository, model or variable name,
+   is accepted. Fixtures: `key-shaped-value.json`, `base64url-entry.json`,
+   `unknown-field.json`.
 6. **Labels.** Account and key names follow the label rule above. Fixture:
    `at-in-label.json`.
 7. **History.** `history` holds exactly the versions just before
