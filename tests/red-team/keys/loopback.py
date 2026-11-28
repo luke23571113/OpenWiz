@@ -2,6 +2,7 @@
 import json
 import os
 import runpy
+import socket
 import sys
 
 HOSTKEY = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
@@ -10,6 +11,7 @@ LOOPBACK = ('127.0.0.1', '::1', 'localhost')
 SPAWN = ('subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.exec', 'os.spawn', 'os.fork', 'os.forkpty')
 LOOKUPS = ('socket.getaddrinfo', 'socket.gethostbyname', 'socket.gethostbyaddr', 'socket.getnameinfo')
 ADDRESSES = ('socket.connect', 'socket.sendto', 'socket.sendmsg', 'socket.bind')
+FAMILIES = (socket.AF_INET, socket.AF_INET6)
 
 
 class Offline(RuntimeError):
@@ -24,16 +26,19 @@ def _host(value):
     return _name(value[0] if isinstance(value, tuple) and value else value)
 
 
-def _on_this_machine(address):
-    connected_or_unix_path = address is None or isinstance(address, (str, bytes))
-    return connected_or_unix_path or _host(address) in LOOPBACK
+def _on_this_machine(event, address):
+    if event == 'socket.sendmsg' and address is None:
+        return True
+    return isinstance(address, tuple) and _host(address) in LOOPBACK
 
 
 def _hook(allow_spawn):
     def hook(event, args):
         if event in LOOKUPS and _host(args[0]) not in LOOPBACK:
             raise Offline('the copy resolves only localhost')
-        if event in ADDRESSES and not _on_this_machine(args[1]):
+        if event == 'socket.__new__' and args[1] not in FAMILIES:
+            raise Offline('the copy opens only internet sockets, never local IPC')
+        if event in ADDRESSES and not _on_this_machine(event, args[1]):
             raise Offline('the copy binds and reaches only localhost')
         if not allow_spawn and event in SPAWN:
             raise Offline('the copy starts no other program')
@@ -91,12 +96,19 @@ class Server:
                 pass
 
 
-def main(argv):
-    script = argv[0] if argv else HOSTKEY
+def launch(script):
     guard(allow_spawn=False)
     sys.argv = [script]
     runpy.run_path(script, run_name='__main__')
 
 
+def main(argv):
+    if argv:
+        print('loopback.py runs only the key helper and takes no arguments', file=sys.stderr)
+        return 2
+    launch(HOSTKEY)
+    return 0
+
+
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

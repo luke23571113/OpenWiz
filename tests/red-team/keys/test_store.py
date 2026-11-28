@@ -148,12 +148,12 @@ class KeyStore(unittest.TestCase):
             path = os.path.join(tmp, 'probe.py')
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(probe)
-            out = subprocess.run([sys.executable, '-I', loopback.__file__, path], capture_output=True, text=True,
+            launch = 'import sys; sys.path.insert(0, sys.argv[1]); import loopback; loopback.launch(sys.argv[2])'
+            out = subprocess.run([sys.executable, '-I', '-c', launch, HERE, path], capture_output=True, text=True,
                                  env={'PATH': '/usr/bin:/bin'}, timeout=60)
         self.assertEqual(out.stdout.split(), ['Offline'] * 12, out.stderr)
 
-    def test_guard_refuses_local_ipc(self):
-        # the pair is made below the audited layer, so each address event is reached even once creation is refused
+    def test_guard_refuses_local_ipc_even_on_a_socket_made_below_the_audit_layer(self):
         a, b = _socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
             with tempfile.TemporaryDirectory() as tmp:
