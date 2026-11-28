@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import _socket
 import http.client
 import json
 import os
@@ -26,6 +27,17 @@ def refusal(reach, udp):
         reach(udp)
     except Exception as e:
         return type(e).__name__
+    return 'reached'
+
+
+def opened(reach):
+    try:
+        made = reach()
+    except Exception as e:
+        return type(e).__name__
+    for sock in made if isinstance(made, tuple) else (made,):
+        if hasattr(sock, 'close'):
+            sock.close()
     return 'reached'
 
 
@@ -124,7 +136,9 @@ class KeyStore(unittest.TestCase):
                  '          lambda: udp.sendmsg([b"x"], [], 0, ("192.0.2.1", 9)),\n'
                  '          lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).bind(("0.0.0.0", 0)),\n'
                  '          forkpty,\n'
-                 '          lambda: subprocess.run(["true"])):\n'
+                 '          lambda: subprocess.run(["true"]),\n'
+                 '          lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM),\n'
+                 '          lambda: socket.socketpair()):\n'
                  '    try:\n'
                  '        f()\n'
                  '        print("reached")\n'
@@ -136,7 +150,45 @@ class KeyStore(unittest.TestCase):
                 f.write(probe)
             out = subprocess.run([sys.executable, '-I', loopback.__file__, path], capture_output=True, text=True,
                                  env={'PATH': '/usr/bin:/bin'}, timeout=60)
-        self.assertEqual(out.stdout.split(), ['Offline'] * 10, out.stderr)
+        self.assertEqual(out.stdout.split(), ['Offline'] * 12, out.stderr)
+
+    def test_guard_refuses_local_ipc(self):
+        # the pair is made below the audited layer, so each address event is reached even once creation is refused
+        a, b = _socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, 'service.sock')
+                cases = [('new unix stream', lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)),
+                         ('new unix datagram', lambda: socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)),
+                         ('socketpair', lambda: socket.socketpair()),
+                         ('wrap a descriptor', lambda: socket.socket(fileno=os.dup(a.fileno()))),
+                         ('fromfd', lambda: socket.fromfd(a.fileno(), socket.AF_UNIX, socket.SOCK_DGRAM)),
+                         ('connect path', lambda: a.connect(path)),
+                         ('connect bytes path', lambda: a.connect(os.fsencode(path))),
+                         ('connect abstract', lambda: a.connect(b'\0openwiz-copy')),
+                         ('sendto path', lambda: a.sendto(b'x', path)),
+                         ('sendmsg path', lambda: a.sendmsg([b'x'], [], 0, path)),
+                         ('bind path', lambda: a.bind(os.path.join(tmp, 'mine.sock')))]
+                if hasattr(socket, 'AF_NETLINK'):
+                    cases.append(('new netlink', lambda: socket.socket(socket.AF_NETLINK, socket.SOCK_RAW)))
+                for name, reach in cases:
+                    with self.subTest(name):
+                        self.assertEqual(opened(reach), 'Offline')
+        finally:
+            a.close()
+            b.close()
+        for family in (socket.AF_INET, socket.AF_INET6):
+            with socket.socket(family, socket.SOCK_STREAM) as tcp:
+                self.assertEqual(tcp.family, family)
+
+    def test_launcher_runs_only_the_key_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script, mark = os.path.join(tmp, 'other.py'), os.path.join(tmp, 'ran')
+            with open(script, 'w', encoding='utf-8') as f:
+                f.write('open(%r, "w").close()\n' % mark)
+            out = subprocess.run([sys.executable, '-I', loopback.__file__, script], capture_output=True, text=True,
+                                 env={'PATH': '/usr/bin:/bin'}, timeout=60)
+            self.assertEqual((out.returncode, out.stdout, os.path.exists(mark)), (2, '', False), out.stderr)
 
     def test_copy_names_no_address_beyond_localhost(self):
         for name in sorted(os.listdir(HERE)):
