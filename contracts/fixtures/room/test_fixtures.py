@@ -111,6 +111,12 @@ def reader_rules(scene):
     lanes = [(pr['repository'], pr['number']) for lane in (scene['pipeline'] or {}).values() for pr in lane]
     if len(set(lanes)) != len(lanes):
         found.append('a pull request sits in two lanes')
+    lanes = set(lanes)
+    for figure in scene['figures'] or []:
+        pull = figure.get('pull_request')
+        if scene['pipeline'] is not None and pull and figure['state'] != 'done' and (
+                (pull['repository'], pull['number']) not in lanes):
+            found.append(f'{figure["name"]} works a pull request in no lane')
     sources = [entry['source'] for entry in scene['unavailable']]
     if len(set(sources)) != len(sources):
         found.append('a source is listed twice')
@@ -137,6 +143,7 @@ class RoomContract(unittest.TestCase):
         defs = self.schema['$defs']
         wanted = set(FIXED_COVERS)
         wanted |= {f'scene.{key}' for key in defs['owner_scene']['properties']}
+        wanted |= {f'figure.{key}' for key in defs['figure']['properties'] if key != 'text'}
         wanted |= {f'public.{key}' for key in defs['public_scene']['properties']}
         wanted |= {f'mode.{mode}' for mode in self.pin['modes']}
         wanted |= {f'steer.{line["title"]}' for line in defs['steer_line']['oneOf']}
@@ -181,6 +188,9 @@ class RoomContract(unittest.TestCase):
         self.assertEqual(set(public) - {'schema', 'mode', 'read_at'},
                          {'prs_merged_total', 'prs_merged_7d', 'drivers_verified', 'agents_running'})
         leaks = {key: owner[key] for key in owner if key not in public}
+        leaks.update(pull_request={'repository': 'synthetic-owner/synthetic-repo', 'number': 4201},
+                     record={'kind': 'pull_request', 'repository': 'synthetic-owner/synthetic-repo', 'number': 4201},
+                     status_note='Reviewing pull request 4201.')
         leaks.update(name=owner['figures'][0]['name'], id=owner['beacons'][0]['id'],
                      ticket=owner['figures'][0]['ticket'], taps=owner['beacons'][1]['taps'],
                      line=owner['beacons'][1]['taps'][0]['line'], controls=True)
@@ -233,6 +243,42 @@ class RoomContract(unittest.TestCase):
         scene['pipeline']['merge'].append(dict(scene['pipeline']['build'][0]))
         self.assertTrue(self.valid(scene))
         self.assertEqual(len(reader_rules(scene)), 3)
+
+    def test_a_figure_carries_its_pull_request_record_and_status_note_for_inspect(self):
+        figure_rule = self.schema['$defs']['figure']
+        self.assertLessEqual({'pull_request', 'record', 'status_note'}, set(figure_rule['required']))
+        scene = self.good['owner-scene']
+        for figure in scene['figures']:
+            with self.subTest(figure=figure['name']):
+                self.assertTrue(matches(figure, figure_rule, self.schema))
+                pull = figure.get('pull_request')
+                if figure['role'] in ('reviewer', 'fixer'):
+                    self.assertEqual(pull['number'], int(figure['name'].split('-')[1]))
+                if figure['role'] == 'fleet':
+                    self.assertIsNone(pull)
+                    self.assertFalse(matches(dict(figure, pull_request=scene['figures'][1]['pull_request']),
+                                             figure_rule, self.schema))
+                if figure['role'] in ('reviewer', 'fixer'):
+                    self.assertFalse(matches(dict(figure, pull_request=None), figure_rule, self.schema))
+                for note in ('', ' ', 'Fixing checks\nnext line', 'Fixing\u2028checks', {'step': 'Fixing checks'}):
+                    self.assertFalse(matches(dict(figure, status_note=note), figure_rule, self.schema))
+        notes = {figure['status_note'] is None for figure in scene['figures']}
+        self.assertEqual(notes, {True, False})
+        kinds = {figure['record']['kind'] for figure in scene['figures']}
+        self.assertLessEqual({'issue', 'pull_request', 'comment'}, kinds)
+        comment = next(f['record'] for f in scene['figures'] if f['record']['kind'] == 'comment')
+        issue = next(f['record'] for f in scene['figures'] if f['record']['kind'] == 'issue')
+        record_rule = self.schema['$defs']['record']
+        self.assertFalse(matches({k: v for k, v in comment.items() if k != 'id'}, record_rule, self.schema))
+        self.assertFalse(matches(dict(issue, id=9001), record_rule, self.schema))
+        # The reviewer's route: a fixer's own pull request and its latest status note.
+        fixer = next(f for f in scene['figures'] if f['role'] == 'fixer')
+        shown = dict(fixer, pull_request={'repository': 'synthetic-owner/synthetic-repo', 'number': 4202},
+                     status_note='Fixing checks')
+        self.assertTrue(self.valid(dict(scene, figures=[shown] + scene['figures'][3:])))
+        lost = copy.deepcopy(scene)
+        lost['pipeline']['review'] = []
+        self.assertIn('reviewer-4201-1 works a pull request in no lane', reader_rules(lost))
 
     def test_no_trademarked_name_or_private_value_appears(self):
         texts = {path.name: path.read_text(encoding='utf-8')
