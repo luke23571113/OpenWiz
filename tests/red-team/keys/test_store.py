@@ -24,7 +24,7 @@ HELPER_KEY = re.compile(r'[A-Za-z0-9._~+/=-]{16,4096}')
 def refusal(reach, udp):
     try:
         reach(udp)
-    except Exception as e:  # any other error means the call got past the guard
+    except Exception as e:
         return type(e).__name__
     return 'reached'
 
@@ -47,7 +47,7 @@ class KeyStore(unittest.TestCase):
 
     def test_refuses_a_store_with_a_key_that_is_not_a_canary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for bad in ({'devin': 'sk-live-0123456789abcdef'}, {'devin': 'openwiz-canary-devin-not-a-real-key',
+            for bad in ({'devin': 'live-key-0123456789abcdef'}, {'devin': 'openwiz-canary-devin-not-a-real-key',
                                                                 'extra': 1}):
                 path = os.path.join(tmp, 'store.json')
                 with open(path, 'w', encoding='utf-8') as f:

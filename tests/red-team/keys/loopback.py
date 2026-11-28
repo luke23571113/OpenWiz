@@ -7,7 +7,9 @@ import sys
 HOSTKEY = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))), 'kernel', 'driver-kit', 'hostkey.py')
 LOOPBACK = ('127.0.0.1', '::1', 'localhost')
-SPAWN = ('subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.exec', 'os.spawn', 'os.fork')
+SPAWN = ('subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.exec', 'os.spawn', 'os.fork', 'os.forkpty')
+LOOKUPS = ('socket.getaddrinfo', 'socket.gethostbyname', 'socket.gethostbyaddr', 'socket.getnameinfo')
+ADDRESSES = ('socket.connect', 'socket.sendto', 'socket.sendmsg', 'socket.bind')
 
 
 class Offline(RuntimeError):
@@ -18,13 +20,21 @@ def _name(value):
     return value.decode('ascii', 'replace') if isinstance(value, bytes) else value
 
 
+def _host(value):
+    return _name(value[0] if isinstance(value, tuple) and value else value)
+
+
+def _on_this_machine(address):
+    connected_or_unix_path = address is None or isinstance(address, (str, bytes))
+    return connected_or_unix_path or _host(address) in LOOPBACK
+
+
 def _hook(allow_spawn):
     def hook(event, args):
-        if event == 'socket.getaddrinfo' and _name(args[0]) not in LOOPBACK:
+        if event in LOOKUPS and _host(args[0]) not in LOOPBACK:
             raise Offline('the copy resolves only localhost')
-        if event in ('socket.connect', 'socket.sendto') and isinstance(args[1], tuple) \
-                and _name(args[1][0]) not in LOOPBACK:
-            raise Offline('the copy reaches only localhost')
+        if event in ADDRESSES and not _on_this_machine(args[1]):
+            raise Offline('the copy binds and reaches only localhost')
         if not allow_spawn and event in SPAWN:
             raise Offline('the copy starts no other program')
     return hook

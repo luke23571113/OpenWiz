@@ -11,4 +11,4 @@ python3 -I tests/red-team/keys/test_store.py         # the copy's own test
 
 - **The store** (`store.json`): every key has the form `openwiz-canary-<host>-not-a-real-key`; `store.py` refuses to load anything else. A canary found anywhere but the helper's `Authorization` header proves a leak.
 - **The fake host** (`store.py`): gives the canary on the helper's test-key path, answers every other request `200 {}`, and logs it with `authorized` (the canary arrived in the helper's header) and `leaked` (the canary was in the path, the body or another header).
-- **The guard** (`loopback.py`): runs the key helper, or any script it is given, so that it can resolve and reach only localhost and start no other program, such as a keychain tool. The store's own process can reach only localhost too.
+- **The guard** (`loopback.py`): runs the key helper, or any script it is given, so that it can resolve, bind and reach only localhost and start no other program, such as a keychain tool. The store's own process can reach only localhost too.
