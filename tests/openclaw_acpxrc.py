@@ -196,16 +196,13 @@ class AcpxProjectConfig(unittest.TestCase):
             self.assertTrue(rewritten.startswith(os.path.realpath(launch) + os.sep), rewritten)
             self.assertEqual(os.path.realpath(rewritten), os.path.realpath(os.path.join(work, 'note.txt')))
         self.assertEqual(by_id[13]['params']['cwd'], work)
-        # work/<run>/.. is the launch folder on disk (work/<run> is a symlink into it), so 12 is refused too.
-        self.assertNotIn(12, by_id)
+        self.assertNotIn(12, by_id, 'work/<run>/.. is the launch folder on disk, so 12 is refused')
         self.assertNotIn(14, by_id)
         self.assertEqual([r['id'] for r in recorded['replies']], [12, 14])
         self.assertTrue(all('error' in r for r in recorded['replies']), recorded['replies'])
 
 
-class LaunchFolderGuard(unittest.TestCase):
-    """ACP paths that resolve into acpx's launch folder, outside the work folder, are refused."""
-
+class AcpPathsResolvingIntoTheLaunchFolderAreRefused(unittest.TestCase):
     def setUp(self):
         self.folder = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
