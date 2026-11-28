@@ -241,9 +241,10 @@ class Pull(unittest.TestCase):
         self.assertEqual((code, value.get('source'), value.get('version')), (0, legacy, '0.0.98'), value)
 
         legacy_raw = raw.replace(legacy.encode(), b'3' * 40).replace(b'0.0.98', b'0.0.99')
-        with self.assertRaisesRegex(pull.Refused, 'unknown asset role'):
+        with self.assertRaises(pull.Refused) as error:
             pull.stage(target, '0.0.99', '3' * 40, fixture.sha(legacy_raw), f.root, f.root / 'state',
                        fetch=lambda url, limit: legacy_raw)
+        self.assertEqual(str(error.exception), INTEGRITY_REFUSAL)
 
         new = f.bundle(source='2' * 40)
         new_raw, archive = new[0].read_bytes(), new[1].read_bytes()
@@ -301,9 +302,10 @@ class Pull(unittest.TestCase):
         self.assertEqual((code, value.get('source'), value.get('version')), (0, old, '0.0.98'), value)
 
         old_raw = raw.replace(old.encode(), b'3' * 40).replace(b'0.0.98', b'0.0.99')
-        with self.assertRaisesRegex(pull.Refused, 'incomplete program or skill runtime'):
+        with self.assertRaises(pull.Refused) as error:
             pull.stage(target, '0.0.99', '3' * 40, fixture.sha(old_raw), f.root, f.root / 'state',
                        fetch=lambda url, limit: old_raw)
+        self.assertEqual(str(error.exception), INTEGRITY_REFUSAL)
 
         new = f.bundle(source='2' * 40)
         new_raw, archive = new[0].read_bytes(), new[1].read_bytes()
