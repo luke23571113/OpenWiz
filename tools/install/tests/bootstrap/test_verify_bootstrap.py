@@ -1,5 +1,3 @@
-"""Offline proof at the staged install bootstrap boundary."""
-
 from pathlib import Path
 import subprocess
 import sys
@@ -33,6 +31,7 @@ class BootstrapTest(unittest.TestCase):
         entry.write_text('#!/bin/sh\nprintf ran > "$1"\n')
         entry.chmod(0o755)
         (source / "entry-link").symlink_to(ENTRY)
+        (source / "data").write_text("synthetic fixture\n")
         git(source, "add", ".")
         git(source, "commit", "--quiet", "-m", "Synthetic installer")
         self.other_commit = git(source, "rev-parse", "HEAD")
@@ -83,9 +82,8 @@ class BootstrapTest(unittest.TestCase):
         self.assert_refused()
 
     def test_modified_mode(self):
-        (self.checkout / ENTRY).chmod(0o644)
-        result = self.verify()
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", REFUSAL))
+        (self.checkout / "data").chmod(0o755)
+        self.assert_refused()
 
     def test_missing_working_file(self):
         (self.checkout / "entry-link").unlink()
