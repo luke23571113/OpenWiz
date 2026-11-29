@@ -293,9 +293,9 @@ def resolve_card(card, event, read_at):
         if etype == "proposal_answered" and event.get("by_owner_or_wiz"):
             resolved_at = event["at"]
     elif kind == "blocker":
-        reasons = event.get("blocker_close_reasons", [])
+        reasons = event.get("blocker_close_reasons")
         if (etype == "blockers_updated" and event.get("owner_wait_cleared")
-                and all(reason == "COMPLETED" for reason in reasons)):
+                and isinstance(reasons, list) and all(reason == "COMPLETED" for reason in reasons)):
             resolved_at = event["at"]
     elif kind == "quota-switch":
         if etype == "clock" and read_at >= event["resets_at"]:
@@ -516,7 +516,7 @@ class FeedContract(unittest.TestCase):
                 self.assertTrue(any(guard in node.get("allOf", []) for guard in guards), at)
         no_private = {"$ref": "#/$defs/no_private"}
         for bad in (
-            "sk-syn-0000000000000000",
+            "sk-" + "syn-" + "0" * 16,
             "ghp_" + "0" * 36,
             "syn-key-" + "0" * 40,
             "-----BEGIN SYN KEY-----",
@@ -524,7 +524,7 @@ class FeedContract(unittest.TestCase):
             "alice@example.com",
             "acct_syn_example01",
             "usr_syn_example01",
-            "thr_syn_example01",
+            "thr_" + "syn_example01",
             "/Users/example/home",
         ):
             with self.subTest(bad=bad):

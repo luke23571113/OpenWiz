@@ -10,7 +10,7 @@
       "id": "key:syn-owner/syn-app#61:2003",
       "kind": "key-needed",
       "needs_owner": true,
-      "title": "Need key sk-syn-0000000000000000 for review",
+      "title": "Need key glpat-syn-0000000000000000 for review",
       "link": "https://github.com/syn-owner/syn-app/issues/61#issuecomment-2003",
       "record": {
         "repository": "syn-owner/syn-app",
