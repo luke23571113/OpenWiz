@@ -1164,8 +1164,8 @@ def stop(run):
     return {'run': run, 'stopped': True}
 
 
-PLAN_LANE = 'boat:plan:default'
-PLAN_LABEL = 'default'
+PLAN_LANE = 'boat:plan:personal'
+PLAN_LABEL = 'personal'
 USAGE_SOURCE = 'boat limits'
 USAGE_WINDOW = 'Plan period'
 USAGE_WAIT = 30
@@ -1257,8 +1257,12 @@ def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def round_percent(used, total):
+def round_percent(used, total, exhausted):
+    if exhausted:
+        return 100
     pct = round(used * 100.0 / total, 2)
+    if pct >= 100:
+        return 99.99
     return int(pct) if pct.is_integer() else pct
 
 
@@ -1286,6 +1290,10 @@ def limits_signed_out(item, stdout, stderr):
 
 
 def parse_plan_limits(item):
+    if item.get('teamId') is not None or item.get('teamRole') is not None:
+        return None
+    if 'hasSeatPlan' in item and (type(item['hasSeatPlan']) is not bool or item['hasSeatPlan']):
+        return None
     plan_included = item.get('planIncluded')
     if 'planIncluded' in item and plan_included is not None and not isinstance(plan_included, dict):
         return None
@@ -1295,7 +1303,7 @@ def parse_plan_limits(item):
     if quota_s is not None or rem_s is not None:
         if type(quota_s) is int and type(rem_s) is int and quota_s > 0 and 0 <= rem_s <= quota_s:
             left_seconds = rem_s
-            used_percent = round_percent(quota_s - rem_s, quota_s)
+            used_percent = round_percent(quota_s - rem_s, quota_s, rem_s == 0)
         elif not (type(quota_s) is int and type(rem_s) is int and quota_s == 0 and rem_s == 0
                   and isinstance(plan_included, dict)):
             return None
@@ -1306,8 +1314,9 @@ def parse_plan_limits(item):
         rem_h = plan_included.get('vmHoursRemaining')
         if not (finite_number(total_h) and finite_number(rem_h) and total_h > 0 and 0 <= rem_h <= total_h):
             return None
-        left_seconds = round(rem_h * 3600)
-        used_percent = round_percent(total_h - rem_h, total_h)
+        exhausted = rem_h == 0
+        left_seconds = 0 if exhausted else max(1, round(rem_h * 3600))
+        used_percent = round_percent(total_h - rem_h, total_h, exhausted)
     plan_end = plan_included.get('periodEnd') if isinstance(plan_included, dict) else None
     sub_end = item.get('subscriptionCurrentPeriodEnd')
     parsed_ends = []
@@ -1329,7 +1338,7 @@ def parse_plan_limits(item):
 def run_limits(program):
     try:
         proc = subprocess.Popen(
-            [program, 'limits', '--json'],
+            [program, 'limits', '--org', 'personal', '--json'],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1353,9 +1362,9 @@ def run_limits(program):
         return None
 
 
-# External: `boat limits --json` returns Boat Public API v1 GET /limits with `subscriptionQuotaSeconds`,
-# `subscriptionRemainingSeconds`, `subscriptionCurrentPeriodEnd` and `planIncluded`.
-# https://docs.boat.dev/api/reference/account/get-boat-limits
+# External: `boat limits --org personal --json` selects the personal billing wallet regardless of active org
+# (`BOAT_ORG` / `boat org switch`) and returns Boat Public API v1 GET /limits (`teamId` is present only for org
+# wallets). https://docs.boat.dev/api/reference/account/get-boat-limits https://docs.boat.dev/cli-reference#boat-org
 def usage(_req):
     checked_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     program = shutil.which('boat')
