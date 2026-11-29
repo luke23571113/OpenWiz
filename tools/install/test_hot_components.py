@@ -354,6 +354,65 @@ class HotComponents(unittest.TestCase):
                         shutil.rmtree(stage)
                     self.assertEqual(self.run_action(action, kind, version)['outcome'], 'swapped')
 
+    def test_adopt_rejects_unsupported_tar_types_before_extraction(self):
+        kind = 'market-item'
+        payload = self.payload(kind, '0.1.0')
+        before = self.snapshot()
+        for member_type in (tarfile.GNUTYPE_SPARSE, tarfile.CONTTYPE):
+            with self.subTest(member_type=member_type):
+                member = tarfile.TarInfo('listing.json')
+                member.type, member.mode = member_type, 0o600
+                with patch.object(tarfile.TarFile, '__iter__', return_value=iter([member])), \
+                        patch.object(tarfile.TarFile, 'extractfile', return_value=io.BytesIO()) as extract:
+                    with self.assertRaisesRegex(install.Refused, 'unsafe payload member'):
+                        self.run_action('adopt', kind, **payload)
+                    extract.assert_not_called()
+                self.assertEqual(self.snapshot(), before)
+
+    def test_swap_checks_remaining_logical_bytes_before_extraction(self):
+        kind, version = 'market-item', '0.1.1'
+        self.run_action('adopt', kind, '0.1.0')
+        files = PAYLOADS[kind](version)
+        files['extra.txt'] = (0o600, 'new')
+        payload = self.payload(kind, version, files=files)
+        before = self.snapshot()
+        exact_size = len(files['listing.json'][1].encode()) + 3
+        with patch.object(hot_components, 'MAX_LOGICAL_BYTES', exact_size - 1, create=True), \
+                patch.object(tarfile.TarFile, 'extractfile', autospec=True,
+                             side_effect=tarfile.TarFile.extractfile) as extract:
+            with self.assertRaisesRegex(install.Refused, 'logical byte limit'):
+                self.run_action('swap', kind, **payload)
+            self.assertEqual([call.args[1].name for call in extract.call_args_list], ['listing.json'])
+        self.assertEqual(self.snapshot(), before)
+        with patch.object(hot_components, 'MAX_LOGICAL_BYTES', exact_size, create=True):
+            self.assertEqual(self.run_action('swap', kind, **payload)['outcome'], 'swapped')
+        self.assert_on(kind, version)
+        self.assertEqual((self.places[kind][0] / 'extra.txt').read_bytes(), b'new')
+        self.assertEqual(self.row(kind)['last_good'], '0.1.0')
+
+    def test_short_member_read_leaves_installed_data_for_retry(self):
+        kind = 'driver'
+        self.run_action('adopt', kind, '0.1.0')
+        payload = self.payload(kind, '0.1.1')
+        before = self.snapshot()
+        extractfile = tarfile.TarFile.extractfile
+
+        def short_read(bundle, member):
+            if member.name == 'schema.json':
+                return io.BytesIO(b'{')
+            return extractfile(bundle, member)
+
+        with patch.object(tarfile.TarFile, 'extractfile', short_read):
+            with self.assertRaisesRegex(install.Refused, 'incomplete payload member'):
+                self.run_action('swap', kind, **payload)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.run_action('swap', kind, **payload)['outcome'], 'swapped')
+        self.assert_on(kind, '0.1.1')
+        self.assertEqual(self.row(kind)['last_good'], '0.1.0')
+        for path in self.places[kind][0].glob('approval*'):
+            self.assertEqual(path.read_bytes(), before[path])
+        self.assertEqual(self.settings.read_bytes(), before[self.settings])
+
     def test_payload_rejects_oversized_archive_decompressed_bytes_members_and_symlinks(self):
         kind = 'market-item'
         small = self.payload(kind, '0.1.1')
