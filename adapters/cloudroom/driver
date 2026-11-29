@@ -434,7 +434,6 @@ def stop_without_a_record(run):
 USAGE_PROVIDERS = {'claude': 'claude-code', 'claude-code': 'claude-code', 'codex': 'codex',
                    'antigravity': 'acp-antigravity', 'acp-antigravity': 'acp-antigravity',
                    'cursor': 'acp-cursor', 'acp-cursor': 'acp-cursor'}
-# Meter labels are decoded to fixed public strings under usage v1.
 USAGE_PLAN_LABELS = {'default': 'default', 'pro': 'pro'}
 USAGE_WINDOW_LABELS = {'Session': 'Session', 'Weekly': 'Weekly', 'Five-hour': 'Five-hour', '3P': '3P'}
 USAGE_IN = frozenset(('authenticated', 'ok', 'signed-in', 'signed_in', 'active'))
@@ -605,13 +604,12 @@ def usage(accounts, holds_credential):
     checked_at = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     lanes = [usage_plan(checked_at, holds_credential)]
     mapped = [USAGE_PROVIDERS.get(a['harness']) for a in accounts]
-    # The machine-wide reply cannot identify an explicit profile.
-    readable = {
+    readable_providers = {
         provider for account, provider in zip(accounts, mapped)
         if provider and mapped.count(provider) == 1 and 'profile' not in account
     }
     state, entries = None, None
-    if readable:
+    if readable_providers:
         try:
             code, out, said = room('settings', 'usage', '--json')
         except Refused:
@@ -620,8 +618,8 @@ def usage(accounts, holds_credential):
         state = ('signed-out' if said == 'room-cli is not signed in' else 'probe-failed') if code != 0 else ('ok' if entries is not None else 'probe-failed')
     for a, prov in zip(accounts, mapped):
         lane, label, src = 'cloudroom:%s:%s' % (a['harness'], a['label']), a['label'], 'room-cli settings usage'
-        if prov not in readable or state != 'ok':
-            signed_out = prov in readable and state == 'signed-out'
+        if prov not in readable_providers or state != 'ok':
+            signed_out = prov in readable_providers and state == 'signed-out'
             lanes.append(usage_lane(lane, label, src, checked_at, 'signed-out' if signed_out else 'unavailable',
                                     reason=None if signed_out else ('no-meter' if not prov else 'probe-failed')))
         else:
