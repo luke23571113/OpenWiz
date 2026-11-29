@@ -1,6 +1,0 @@
-$ python3 -I tests/red-team/keys/test_store.py   # with the warp-oz canary row
-----------------------------------------------------------------------
-Ran 10 tests in 5.386s
-
-OK
-exit: 0
