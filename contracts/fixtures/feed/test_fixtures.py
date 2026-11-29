@@ -462,6 +462,26 @@ class FeedContract(unittest.TestCase):
         self.assertEqual(resolved_kinds, set(KINDS))
         self.assertEqual(unresolved_kinds, set(KINDS))
 
+    def test_incomplete_blocker_read_keeps_card_and_ledger_until_retry(self):
+        case = next(case for case in load(RESOLUTION)
+                    if case["name"] == "blocker-completed-and-owner-wait-cleared")
+        card, event, read_at = case["before"], case["event"], case["read_at"]
+        record = load(PING / "valid-ledger.json")
+        record["pinged"][card["id"]] = card["since"]
+        already_pinged = {**record, "pinged": dict(record["pinged"])}
+
+        incomplete = {key: value for key, value in event.items() if key != "blocker_close_reasons"}
+        retained = resolve_card(card, incomplete, read_at)
+        self.assertEqual(retained, card, "missing blocker results cannot clear an owner wait")
+        self.assertEqual(needs_you([retained]), [card])
+        self.assertEqual(select_pings([retained], record, read_at), ([], already_pinged))
+
+        resolved = resolve_card(retained, event, read_at)
+        self.assertEqual(resolved, {**card, "needs_owner": False, "resolved_at": event["at"]})
+        self.assertEqual(needs_you([resolved]), [])
+        self.assertEqual(select_pings([resolved], record, read_at), ([], already_pinged))
+        self.assertEqual(record, already_pinged)
+
     def test_one_ping_rule_and_ledger_shape(self):
         ledger_schema = {"$ref": "#/$defs/ping_ledger"}
         self.assertEqual(errors(load(PING / "valid-ledger.json"), ledger_schema, self.schema), [])
