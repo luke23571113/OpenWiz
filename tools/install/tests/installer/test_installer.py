@@ -417,6 +417,54 @@ class Path_(Installer):
         self.assertEqual((code, value['outcome']), (5, 'refused'), value)
         self.assertIn('path must be private', value['reason'])
 
+    def test_remove_previews_and_deletes_matching_bin_link_allowing_relink_at_new_root(self):
+        self.run_entry('install', '--assets', str(self.assets()), '--target', TARGET, '--root', str(self.root))
+        link = self.home / '.local/bin/openwiz'
+        code, value = self.run_entry('link', '--root', str(self.root), '--yes')
+        self.assertEqual((code, value['outcome']), (0, 'linked'), value)
+
+        code, preview = self.run_entry('remove', '--root', str(self.root))
+        self.assertEqual((code, preview['outcome']), (0, 'preview'), preview)
+        self.assertIn(str(link), preview['delete'])
+        self.assertTrue(link.is_symlink())
+
+        code, removed = self.run_entry('remove', '--root', str(self.root), '--yes')
+        self.assertEqual((code, removed['outcome']), (0, 'removed'), removed)
+        self.assertIn(str(link), removed['delete'])
+        self.assertFalse(os.path.lexists(link))
+
+        second = self.base / 'root-two'
+        code, value = self.run_entry('install', '--assets', str(self.assets('assets-two')),
+                                     '--target', TARGET, '--root', str(second))
+        self.assertEqual((code, value['outcome']), (0, 'installed'), value)
+        code, relinked = self.run_entry('link', '--root', str(second), '--yes')
+        self.assertEqual((code, relinked['outcome']), (0, 'linked'), relinked)
+        self.assertEqual(os.readlink(link), str(second / 'current/openwiz'))
+
+    def test_remove_never_deletes_foreign_file_or_other_root_bin_link(self):
+        self.run_entry('install', '--assets', str(self.assets()), '--target', TARGET, '--root', str(self.root))
+        link = self.home / '.local/bin/openwiz'
+        link.parent.mkdir(parents=True, exist_ok=True)
+        other_target = str(self.base / 'other-root/current/openwiz')
+        os.symlink(other_target, link)
+
+        code, preview = self.run_entry('remove', '--root', str(self.root))
+        self.assertEqual((code, preview['outcome']), (0, 'preview'), preview)
+        self.assertNotIn(str(link), preview['delete'])
+        code, removed = self.run_entry('remove', '--root', str(self.root), '--yes')
+        self.assertEqual((code, removed['outcome']), (0, 'removed'), removed)
+        self.assertNotIn(str(link), removed['delete'])
+        self.assertEqual(os.readlink(link), other_target)
+
+        os.unlink(link)
+        link.write_text('synthetic user program')
+        self.run_entry('install', '--assets', str(self.assets('assets-again')),
+                       '--target', TARGET, '--root', str(self.root))
+        code, removed = self.run_entry('remove', '--root', str(self.root), '--yes')
+        self.assertEqual((code, removed['outcome']), (0, 'removed'), removed)
+        self.assertNotIn(str(link), removed['delete'])
+        self.assertEqual(link.read_text(), 'synthetic user program')
+
 
 class EarlyChannel(Installer):
     def publish_pro(self, assets_root, rc_version, source='1' * 40, tamper_sums=False, manifest_version=None):
