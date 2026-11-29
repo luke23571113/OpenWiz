@@ -345,14 +345,15 @@ class HotComponents(unittest.TestCase):
                 ('swap', '0.1.1', patch.object(install, 'write', side_effect=fail_write), OSError),
                 ('back', None, patch.object(Path, 'read_bytes', fail_read), KeyboardInterrupt)):
             with self.subTest(action=action):
+                payload = self.payload(kind, version) if version else {}
                 try:
                     with fault, self.assertRaises(error):
-                        self.run_action(action, kind, version)
+                        self.run_action(action, kind, **payload)
                     self.assertEqual([i for i, p in enumerate(places) if (p.parent / stage.name).exists()], [])
                 finally:
                     if stage.exists():
                         shutil.rmtree(stage)
-                    self.assertEqual(self.run_action(action, kind, version)['outcome'], 'swapped')
+                    self.assertEqual(self.run_action(action, kind, **payload)['outcome'], 'swapped')
 
     def test_adopt_rejects_unsupported_tar_types_before_extraction(self):
         kind = 'market-item'
@@ -409,8 +410,13 @@ class HotComponents(unittest.TestCase):
         self.assertEqual(self.run_action('swap', kind, **payload)['outcome'], 'swapped')
         self.assert_on(kind, '0.1.1')
         self.assertEqual(self.row(kind)['last_good'], '0.1.0')
-        for path in self.places[kind][0].glob('approval*'):
-            self.assertEqual(path.read_bytes(), before[path])
+        for path, data in self.config.items():
+            self.assertEqual(path.read_bytes(), data, path)
+        retained = hot_components.store(self.root / 'state', kind, IDS[kind], '0.1.0')
+        self.assertEqual(
+            {path: data for path, data in self.snapshot().items() if retained in path.parents},
+            {path: data for path, data in before.items() if retained in path.parents},
+        )
         self.assertEqual(self.settings.read_bytes(), before[self.settings])
 
     def test_payload_rejects_oversized_archive_decompressed_bytes_members_and_symlinks(self):

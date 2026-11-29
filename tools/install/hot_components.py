@@ -29,6 +29,7 @@ MEMBER = re.compile(r'[A-Za-z0-9_+-][A-Za-z0-9_+.-]*(/[A-Za-z0-9_+-][A-Za-z0-9_+
 DIGEST = '.sha256'
 MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
+MAX_LOGICAL_BYTES = MAX_PAYLOAD_BYTES
 MAX_PAYLOAD_MEMBERS = 2000
 
 
@@ -111,14 +112,20 @@ def read_payload(kind, ident, manifest, archive):
         raw = compressed.read(MAX_PAYLOAD_BYTES + 1)
     require(len(raw) <= MAX_PAYLOAD_BYTES, 'payload exceeds byte limit')
     files = {}
+    remaining = MAX_LOGICAL_BYTES
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as bundle:
         for member in bundle:
             require(len(files) < MAX_PAYLOAD_MEMBERS, 'too many payload members')
-            require(member.isfile() and not member.pax_headers and MEMBER.fullmatch(member.name)
+            require(member.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and member.sparse is None
+                    and not member.pax_headers and MEMBER.fullmatch(member.name)
                     and member.mode in (0o600, 0o700), 'unsafe payload member')
             require(not overlaps(member.name, files), 'duplicate or overlapping payload member')
+            require(0 <= member.size <= remaining, 'payload exceeds logical byte limit')
             with bundle.extractfile(member) as stream:
-                files[member.name] = (member.mode, stream.read())
+                data = stream.read(member.size)
+            require(len(data) == member.size, 'incomplete payload member')
+            files[member.name] = (member.mode, data)
+            remaining -= member.size
     require(files, 'empty payload')
     return value['version'], value['sha256'], files
 
