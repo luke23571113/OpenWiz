@@ -130,6 +130,20 @@ class CloudroomUsage(unittest.TestCase):
                 self.assertEqual(lane["windows"][0]["used_percent"], expected_pct)
                 self.assertEqual(lane["windows"][0]["resets_at"], expected_reset)
 
+    def test_percent_reaches_100_only_when_exhausted(self):
+        for credits, used, expected in [(49999, 99.9999999, (99.998, 99.9999999)), (50000, 100, (100, 100))]:
+            proc, body = self.run_usage({"accounts": [{"label": "work", "harness": "codex"}]}, env_extra={
+                "FAKE_CLOUD_STATUS_OUT": json.dumps({"planUsage": {"plan": "pro", "credits": credits, "creditsLimit": 50000}}),
+                "FAKE_SETTINGS_USAGE_OUT": json.dumps({"codex": {"status": "authenticated",
+                    "windows": [{"label": "Weekly", "usedPercent": used}]}}),
+            })
+            self.assert_valid_response(proc, body)
+            plan, provider = body["lanes"]
+            self.assertEqual(plan["left"]["amount"], 50000 - credits)
+            for lane, pct in zip((plan, provider), expected):
+                with self.subTest(lane=lane["lane"], expected=pct):
+                    self.assertEqual(lane["windows"][0]["used_percent"], pct)
+
     def test_provider_lanes_and_unauthenticated_signed_out(self):
         request = {
             "accounts": [
@@ -190,7 +204,7 @@ class CloudroomUsage(unittest.TestCase):
         )
 
         proc2, body2 = self.run_usage(
-            {"accounts": [{"label": "team", "harness": "claude-code", "profile": {"variable": "CLAUDE_CONFIG_DIR", "folder": "~/.claude-team"}}]},
+            {"accounts": [{"label": "team", "harness": "claude-code"}]},
             env_extra={"FAKE_SETTINGS_USAGE_OUT": json.dumps({"providers": [
                 {"provider": "claude-code", "status": "authenticated",
                  "windows": [{"label": "Weekly", "usedPercent": 42, "resetsAt": "2030-01-16T23:00:00Z"}]}
@@ -200,6 +214,43 @@ class CloudroomUsage(unittest.TestCase):
         team = self.by_lane(body2)["cloudroom:claude-code:team"]
         self.assertEqual(team["status"], "signed-in")
         self.assertEqual(team["windows"], [{"label": "Weekly", "used_percent": 42, "resets_at": "2030-01-16T23:00:00Z"}])
+
+    def test_machine_meter_cannot_identify_explicit_profile(self):
+        profile = {"label": "team", "harness": "claude",
+                   "profile": {"variable": "CLAUDE_CONFIG_DIR", "folder": "~/.claude-team"}}
+        codex = {"label": "work", "harness": "codex"}
+        default = {"label": "main", "harness": "claude-code"}
+        for accounts, settings_exit, calls in [([profile], "0", 1), ([profile, codex], "0", 2),
+                                               ([profile, codex], "1", 2), ([profile, default], "0", 1)]:
+            with self.subTest(accounts=[a["label"] for a in accounts], settings_exit=settings_exit):
+                self.log.unlink(missing_ok=True)
+                proc, body = self.run_usage({"accounts": accounts}, env_extra={
+                    "FAKE_SETTINGS_USAGE_EXIT": settings_exit, "FAKE_SETTINGS_USAGE_ERR": "Not signed in",
+                })
+                self.assert_valid_response(proc, body)
+                lanes = self.by_lane(body)
+                team = lanes["cloudroom:claude:team"]
+                self.assertEqual((team["status"], team.get("reason"), team["windows"]), ("unavailable", "probe-failed", []))
+                if codex in accounts:
+                    self.assertEqual(lanes["cloudroom:codex:work"]["status"], "signed-in" if settings_exit == "0" else "signed-out")
+                if default in accounts:
+                    self.assertEqual(lanes["cloudroom:claude-code:main"]["status"], "unavailable")
+                self.assertEqual(self.calls(), [["cloud", "status", "--json"], ["settings", "usage", "--json"]][:calls])
+
+    def test_plain_meter_identifiers_cannot_be_display_labels(self):
+        for meter, value in (("plan", "syn-plan-owner"), ("provider", "syn-window-owner")):
+            with self.subTest(meter=meter):
+                plan = {"planUsage": {"plan": value, "credits": 1, "creditsLimit": 10}, "accountKey": value}
+                provider = {"codex": {"status": "authenticated", "accountKey": value,
+                    "windows": [{"label": "Weekly", "usedPercent": 5}, {"label": value, "usedPercent": 5}]}}
+                env = {"FAKE_CLOUD_STATUS_OUT": json.dumps(plan)} if meter == "plan" else {
+                    "FAKE_SETTINGS_USAGE_OUT": json.dumps(provider)}
+                proc, body = self.run_usage({"accounts": [{"label": "work", "harness": "codex"}]}, env_extra=env)
+                self.assert_valid_response(proc, body)
+                self.assertNotIn(value, proc.stdout + proc.stderr)
+                lane = body["lanes"][0 if meter == "plan" else 1]
+                self.assertEqual((lane["status"], lane["reason"], lane["windows"]), ("unavailable", "probe-failed", []))
+                self.assertEqual(lane["lane"], "cloudroom:plan:default" if meter == "plan" else "cloudroom:codex:work")
 
     def test_no_identifiers_or_diagnostics_leak(self):
         request = {
@@ -337,6 +388,9 @@ class CloudroomUsage(unittest.TestCase):
         retry_lanes = self.by_lane(retry_body)
         self.assertEqual(retry_lanes["cloudroom:plan:pro"]["left"], {"amount": 53000, "unit": "credits"})
         self.assertEqual(retry_lanes["cloudroom:claude:main"]["status"], "signed-in")
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), [run_file.name, lock_file.name])
+        self.assertEqual(run_file.read_bytes(), run_bytes)
+        self.assertEqual(lock_file.read_bytes(), lock_bytes)
 
     def test_invalid_usage_stdin_is_refused(self):
         bad_inputs = [
