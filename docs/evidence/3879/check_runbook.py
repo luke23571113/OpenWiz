@@ -1,7 +1,7 @@
 import json, pathlib, re, sys, tomllib
 
 kit = pathlib.Path(sys.argv[1])
-ledger_path = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path("tools/skills-eval/ledger.json")
+ledger = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path("tools/skills-eval/ledger.json")
 posts = sorted(p.relative_to(kit).as_posix() for p in kit.rglob("*.md") if p.read_text(encoding="utf-8").startswith("+++"))
 named = [p for p in posts if not p.startswith("video/")]
 text = (kit / "runbook.md").read_text(encoding="utf-8") if (kit / "runbook.md").exists() else ""
@@ -9,10 +9,8 @@ fails = [] if text else ["runbook.md is missing"]
 
 def sec(name):
     m = re.search(rf"(?m)^## {re.escape(name)}.*$", text)
-    if not m:
-        return ""
-    nxt = re.search(r"(?m)^## ", text[m.end():])
-    return text[m.start():m.end() + nxt.start()] if nxt else text[m.start():]
+    nxt = re.search(r"(?m)^## ", text[m.end():]) if m else None
+    return "" if not m else (text[m.start():m.end() + nxt.start()] if nxt else text[m.start():])
 
 intro, s1, s2, s3, sup = text[:text.find("## 1.")] if "## 1." in text else text, sec("1. "), sec("2. "), sec("3. "), sec("Support")
 if not re.search(r"(?i)status:\s*\*\*draft\*\*.*nothing here is posted, scheduled or uploaded", intro):
@@ -21,9 +19,7 @@ if re.search(r"(?i)\bno scheduling tool\b", intro) and "third-party" not in intr
     fails.append("R1: intro bans all scheduling instead of permitting owner native platform controls")
 rows = [[c.strip() for c in l.strip().strip("|").split("|")] for l in s2.splitlines() if l.startswith("|") and not re.match(r"^\|\s*-+", l)]
 rows = [r for r in rows if len(r) == 5 and r[0] != "Time (PT)"]
-for p in named:
-    if (n := sum(r[1].count(f"`{p}`") for r in rows)) != 1:
-        fails.append(f"{p}: in the schedule {n} times, want 1")
+fails += [f"{p}: in the schedule {n} times, want 1" for p in named if (n := sum(r[1].count(f"`{p}`") for r in rows)) != 1]
 vrows = [r for r in rows if "`video/`" in r[1]]
 if len(vrows) != 1:
     fails.append("video/: no 9 AM batch row")
@@ -65,10 +61,8 @@ if not sup or not all(k in sup.lower() for k in ("github issues", "discussions",
     fails.append("support does not route exclusively to GitHub issues and discussions")
 if re.search(r"(?i)\b(?:discord|slack|telegram|zendesk|intercom|email|forum)\b", sup):
     fails.append("support mentions a non-GitHub support channel")
-if ledger_path.exists():
-    for sk, meta in sorted(json.loads(ledger_path.read_text(encoding="utf-8")).get("skills", {}).items()):
-        if meta.get("status") != "shipped" and re.search(rf"(?<![A-Za-z0-9-]){re.escape(sk)}(?![A-Za-z0-9-])", sup):
-            fails.append(f"R3: support names non-shipped skill {sk} ({meta.get('status')})")
+if ledger.exists():
+    fails += [f"R3: support names non-shipped skill {sk} ({m.get('status')})" for sk, m in sorted(json.loads(ledger.read_text(encoding="utf-8")).get("skills", {}).items()) if m.get("status") != "shipped" and re.search(rf"(?<![A-Za-z0-9-]){re.escape(sk)}(?![A-Za-z0-9-])", sup)]
 if sup and (not re.search(r"(?i)`triage`", sup) or "contracts/feedback-loop.v1.md" not in sup):
     fails.append("R3: support must document the shipped triage skill under contracts/feedback-loop.v1.md for issues")
 if sup and (not re.search(r"(?i)owner-triggered[^\n]*draft-only|draft-only[^\n]*handoff", sup) or not re.search(r"(?i)no installed skill[^\n]*discussions", sup)):
@@ -76,7 +70,6 @@ if sup and (not re.search(r"(?i)owner-triggered[^\n]*draft-only|draft-only[^\n]*
 if sup and (not re.search(r"(?i)owner[^\n]*approv", sup) or not re.search(r"(?i)no agent replies|owner posts it|owner-only posting", sup)):
     fails.append("R3: support must preserve owner approval of exact replies and owner-only posting")
 print(f"post files: {len(posts)} ({len(named)} named, {len(posts) - len(named)} in video/)")
-for f in fails:
-    print("FAIL", f)
+print(*[f"FAIL {f}" for f in fails], sep="\n") if fails else None
 print("result:", "red" if fails else "green")
 sys.exit(1 if fails else 0)
