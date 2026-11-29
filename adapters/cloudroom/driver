@@ -434,6 +434,9 @@ def stop_without_a_record(run):
 USAGE_PROVIDERS = {'claude': 'claude-code', 'claude-code': 'claude-code', 'codex': 'codex',
                    'antigravity': 'acp-antigravity', 'acp-antigravity': 'acp-antigravity',
                    'cursor': 'acp-cursor', 'acp-cursor': 'acp-cursor'}
+# Meter labels are decoded to fixed public strings under usage v1.
+USAGE_PLAN_LABELS = {'default': 'default', 'pro': 'pro'}
+USAGE_WINDOW_LABELS = {'Session': 'Session', 'Weekly': 'Weekly', 'Five-hour': 'Five-hour', '3P': '3P'}
 USAGE_IN = frozenset(('authenticated', 'ok', 'signed-in', 'signed_in', 'active'))
 USAGE_OUT = frozenset(('unauthenticated', 'signed-out', 'signed_out'))
 USAGE_REASONS = {'no-meter': 'this harness has no meter command', 'probe-failed': 'probe failed'}
@@ -452,10 +455,6 @@ def usage_public(value, holds_credential, pattern=None):
 
 def usage_num(value):
     return value if type(value) in (int, float) and math.isfinite(value) else None
-
-
-def usage_clean(value):
-    return (int(round(value, 6)) if round(value, 6).is_integer() else round(value, 6)) if isinstance(value, float) else value
 
 
 def usage_json(text):
@@ -532,22 +531,32 @@ def usage_plan(checked_at, holds_credential):
         return fail('signed-out')
     if not isinstance(pu, dict):
         return fail()
-    slug = 'default' if pu.get('plan') in (None, '') else (pu['plan'].strip().lower() if isinstance(pu.get('plan'), str) else '')
+    plan = pu.get('plan')
+    slug = None
+    if plan in (None, ''):
+        slug = 'default'
+    elif isinstance(plan, str):
+        slug = USAGE_PLAN_LABELS.get(plan.strip().lower())
     credits, limit = usage_num(pu.get('credits')), usage_num(pu.get('creditsLimit'))
     extra = 0 if pu.get('extraCredits') is None else usage_num(pu.get('extraCredits'))
     extra_total = None if pu.get('extraCreditsTotal') is None else usage_num(pu.get('extraCreditsTotal'))
     resets_at, _, ok_reset = usage_utc(pu.get('resetsAt'))
-    if (not usage_public(slug, holds_credential, r'[a-z0-9][a-z0-9_-]{0,31}') or None in (credits, limit, extra)
+    if (slug is None or not passable(holds_credential, slug) or None in (credits, limit, extra)
             or min(credits, limit, extra) < 0 or not ok_reset
             or (pu.get('extraCreditsTotal') is not None and (extra_total is None or extra_total < extra))):
         return fail()
     left, total = limit - credits + extra, limit + (extra_total if extra_total is not None else extra)
-    pct = 100 if total == 0 else usage_clean(round((total - left) * 100 / total, 2))
-    if left < 0 or not (0 <= pct <= 100):
+    if not (0 <= left <= total) or not math.isfinite(total):
         return fail()
+    pct = 100
+    if left > 0:
+        pct = min((total - left) / total * 100, math.nextafter(100, 0))
+        rounded = round(pct, 2)
+        if 0 < rounded < 100:
+            pct = rounded
     return usage_lane('cloudroom:plan:' + slug, slug, src, checked_at, 'signed-in',
                       windows=[{'label': 'Plan period', 'used_percent': pct, 'resets_at': resets_at}],
-                      left={'amount': usage_clean(left), 'unit': 'credits'})
+                      left={'amount': left, 'unit': 'credits'})
 
 
 def usage_settings_entries(out):
@@ -575,32 +584,44 @@ def usage_provider_lane(account, entry, checked_at, holds_credential):
         return fail()
     windows, seen = [], set()
     for w in entry['windows']:
-        wl = w['label'].strip() if isinstance(w, dict) and isinstance(w.get('label'), str) else ''
-        pct = usage_num(w.get('usedPercent')) if isinstance(w, dict) else None
-        resets_at, is_epoch, ok = usage_utc(w.get('resetsAt')) if isinstance(w, dict) else (None, False, False)
-        if not (usage_public(wl, holds_credential) and pct is not None and 0 <= pct <= 100 and ok) or (not (is_epoch and pct == 0) and wl in seen):
+        if not isinstance(w, dict):
             return fail()
-        if not (is_epoch and pct == 0):
-            seen.add(wl)
-            windows.append({'label': wl, 'used_percent': usage_clean(pct), 'resets_at': resets_at})
+        pct = usage_num(w.get('usedPercent'))
+        resets_at, is_epoch, ok = usage_utc(w.get('resetsAt'))
+        if pct is None or not 0 <= pct <= 100 or not ok:
+            return fail()
+        if is_epoch and pct == 0:
+            continue
+        raw_label = w.get('label')
+        wl = USAGE_WINDOW_LABELS.get(raw_label.strip()) if isinstance(raw_label, str) else None
+        if wl is None or wl in seen or not passable(holds_credential, wl):
+            return fail()
+        seen.add(wl)
+        windows.append({'label': wl, 'used_percent': pct, 'resets_at': resets_at})
     return usage_lane(lane, label, src, checked_at, 'signed-in', windows=windows) if windows else fail()
 
 
 def usage(accounts, holds_credential):
     checked_at = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    lanes, mapped = [usage_plan(checked_at, holds_credential)], [USAGE_PROVIDERS[a['harness']] for a in accounts if a['harness'] in USAGE_PROVIDERS]
+    lanes = [usage_plan(checked_at, holds_credential)]
+    mapped = [USAGE_PROVIDERS.get(a['harness']) for a in accounts]
+    # The machine-wide reply cannot identify an explicit profile.
+    readable = {
+        provider for account, provider in zip(accounts, mapped)
+        if provider and mapped.count(provider) == 1 and 'profile' not in account
+    }
     state, entries = None, None
-    if any(mapped.count(p) == 1 for p in mapped):
+    if readable:
         try:
             code, out, said = room('settings', 'usage', '--json')
         except Refused:
             code, out, said = 1, '', ''
         entries = usage_settings_entries(out) if code == 0 else None
         state = ('signed-out' if said == 'room-cli is not signed in' else 'probe-failed') if code != 0 else ('ok' if entries is not None else 'probe-failed')
-    for a in accounts:
-        lane, label, src, prov = 'cloudroom:%s:%s' % (a['harness'], a['label']), a['label'], 'room-cli settings usage', USAGE_PROVIDERS.get(a['harness'])
-        if not prov or mapped.count(prov) > 1 or state != 'ok':
-            signed_out = bool(prov) and state == 'signed-out' and mapped.count(prov) == 1
+    for a, prov in zip(accounts, mapped):
+        lane, label, src = 'cloudroom:%s:%s' % (a['harness'], a['label']), a['label'], 'room-cli settings usage'
+        if prov not in readable or state != 'ok':
+            signed_out = prov in readable and state == 'signed-out'
             lanes.append(usage_lane(lane, label, src, checked_at, 'signed-out' if signed_out else 'unavailable',
                                     reason=None if signed_out else ('no-meter' if not prov else 'probe-failed')))
         else:
