@@ -130,7 +130,7 @@ class Journey(unittest.TestCase):
                             '--owner', 'example', '--agent', 'fake-agent', '--wizsite', '/wizsite',
                             '--bench-file', str(self.bench)], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1)
-        self.assertIn('could not create the repository: name already exists', r.stderr)
+        self.assertEqual(r.stderr, 'journey: could not create the repository, exit 1\n')
         ran = (run_dir / 'ran.jsonl').read_text().splitlines()
         self.assertEqual(len(ran), 1)
         self.assertFalse(self.bench.exists())
@@ -152,9 +152,7 @@ class Journey(unittest.TestCase):
         return r, ran, run_dir
 
 
-class Fixed(unittest.TestCase):
-    '''R1: a child's raw output never reaches the bench's own output.'''
-
+class FixedTextNeverChildOutput(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.bench = self.tmp / 'bench.md'
@@ -214,11 +212,9 @@ class Fixed(unittest.TestCase):
                 self.assert_no_marker(r)
 
 
-class Deadline(unittest.TestCase):
-    '''R2: one deadline covers onboarding and every merge read.'''
-
-    setUp = Fixed.setUp
-    tearDown = Fixed.tearDown
+class OneDeadlineForOnboardingAndMergeReads(unittest.TestCase):
+    setUp = FixedTextNeverChildOutput.setUp
+    tearDown = FixedTextNeverChildOutput.tearDown
     run_fixture = Journey.run_fixture
     rows = Journey.rows
 
@@ -241,11 +237,9 @@ class Deadline(unittest.TestCase):
         self.assertEqual(self.rows(), ['| Real-user | none | no merge | 5/5 pages agree | 2026-11-28 |'])
 
 
-class Measurement(unittest.TestCase):
-    '''R3: a failed clone or merge read is a recorded outcome, not a skipped row.'''
-
-    setUp = Fixed.setUp
-    tearDown = Fixed.tearDown
+class AFailedReadIsARecordedOutcome(unittest.TestCase):
+    setUp = FixedTextNeverChildOutput.setUp
+    tearDown = FixedTextNeverChildOutput.tearDown
     run_fixture = Journey.run_fixture
     rows = Journey.rows
 
@@ -289,9 +283,7 @@ class Measurement(unittest.TestCase):
         self.assertEqual(self.rows(), ['| Real-user | none | 23:30 | no checker result | 2026-11-28 |'])
 
 
-class Replay(unittest.TestCase):
-    '''R4: a dry run never writes the checkout's live bench document.'''
-
+class ADryRunNeverWritesTheLiveBench(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         (self.tmp / 'bench' / 'real-user').mkdir(parents=True)
@@ -329,9 +321,7 @@ class Replay(unittest.TestCase):
         self.assertEqual(self.live.read_text(), (FIXTURES / 'archived' / 'bench.md').read_text())
 
 
-class Write(unittest.TestCase):
-    '''A failed read or a partial write keeps the existing bench file, and a retry is safe.'''
-
+class AFailedWriteKeepsTheOldFile(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.bench = self.tmp / 'bench.md'
