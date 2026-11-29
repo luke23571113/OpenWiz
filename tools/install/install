@@ -519,6 +519,14 @@ def remove_unlocked(root, state, state_root, yes, home, codex_home, made=None):
     delete += [root / name for name in marked_beside(root)]
     delete += [builds / name for name in installer.entries(builds) if verified_build(builds / name)]
     delete += [state / name for name in SETTINGS if os.path.lexists(state / name)]
+    home_path = Path(home)
+    bin_link = home_path / '.local' / 'bin' / 'openwiz'
+    if (home_path.is_absolute()
+            and owned(home_path / '.local', stat.S_ISDIR)
+            and owned(home_path / '.local' / 'bin', stat.S_ISDIR)
+            and owned(bin_link, stat.S_ISLNK)
+            and os.readlink(bin_link) == str(root / 'current' / 'openwiz')):
+        delete.append(bin_link)
     if made in delete:
         delete.remove(made)
     folders = (root / 'skills', builds, state / 'service', state, root)
