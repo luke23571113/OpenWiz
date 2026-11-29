@@ -3,6 +3,7 @@ import argparse
 import ctypes
 import errno
 import fcntl
+import gzip
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
@@ -25,6 +27,9 @@ FOLDERS = {'driver': 'drivers', 'market-item': 'market'}
 KINDS = ('skills', *FOLDERS)
 MEMBER = re.compile(r'[A-Za-z0-9_+-][A-Za-z0-9_+.-]*(/[A-Za-z0-9_+-][A-Za-z0-9_+.-]*)*')
 DIGEST = '.sha256'
+MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
+MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
+MAX_PAYLOAD_MEMBERS = 2000
 
 
 def exchange(staged, live):
@@ -77,6 +82,22 @@ def overlaps(path, others):
     return any(path == other or path.startswith(other + '/') or other.startswith(path + '/') for other in others)
 
 
+def read_archive(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise install.Refused('payload archive must be a regular file') from None
+        raise
+    with os.fdopen(fd, 'rb') as stream:
+        meta = os.fstat(stream.fileno())
+        require(stat.S_ISREG(meta.st_mode), 'payload archive must be a regular file')
+        require(meta.st_size <= MAX_ARCHIVE_BYTES, 'payload archive exceeds byte limit')
+        data = stream.read(MAX_ARCHIVE_BYTES + 1)
+    require(len(data) <= MAX_ARCHIVE_BYTES, 'payload archive exceeds byte limit')
+    return data
+
+
 def read_payload(kind, ident, manifest, archive):
     value = hot_swap.read_json(Path(manifest))
     install.shape(value, 'schema record kind id version sha256')
@@ -84,11 +105,15 @@ def read_payload(kind, ident, manifest, archive):
             == (hot_swap.SCHEMA, 'component-manifest', kind, ident)
             and hot_swap.matches(hot_swap.VERSION, value['version']) and install.digest(value['sha256']),
             'component manifest does not name this component')
-    data = Path(archive).read_bytes()
+    data = read_archive(Path(archive))
     require(install.sha(data) == value['sha256'], 'payload checksum mismatch')
+    with gzip.GzipFile(fileobj=io.BytesIO(data), mode='rb') as compressed:
+        raw = compressed.read(MAX_PAYLOAD_BYTES + 1)
+    require(len(raw) <= MAX_PAYLOAD_BYTES, 'payload exceeds byte limit')
     files = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as bundle:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as bundle:
         for member in bundle:
+            require(len(files) < MAX_PAYLOAD_MEMBERS, 'too many payload members')
             require(member.isfile() and not member.pax_headers and MEMBER.fullmatch(member.name)
                     and member.mode in (0o600, 0o700), 'unsafe payload member')
             require(not overlaps(member.name, files), 'duplicate or overlapping payload member')
@@ -245,7 +270,7 @@ def main(argv=None):
     try:
         result = run(args.pop('action'), args.pop('kind'), args.pop('ident'), args.pop('root'),
                      codex_home=os.environ.get('CODEX_HOME'), **args)
-    except (OSError, ValueError, EOFError, tarfile.TarError, install.Refused) as error:
+    except (OSError, ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError, install.Refused) as error:
         reason = str(error) if isinstance(error, install.Refused) else 'invalid input or filesystem error'
         print(f'component swap refused: {reason}', file=sys.stderr)
         return 1
