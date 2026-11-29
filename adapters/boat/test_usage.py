@@ -97,8 +97,8 @@ class BoatUsageTests(unittest.TestCase):
             self.assertEqual(out['schema'], 'openwiz.usage.v1')
             self.assertEqual(len(out['lanes']), 1)
             lane = out['lanes'][0]
-            self.assertEqual(lane['lane'], 'boat:plan:default')
-            self.assertEqual(lane['label'], 'default')
+            self.assertEqual(lane['lane'], 'boat:plan:personal')
+            self.assertEqual(lane['label'], 'personal')
             self.assertEqual(lane['driver'], 'boat')
             self.assertEqual(lane['source'], 'boat limits')
             self.assertEqual(lane['status'], 'signed-in')
@@ -110,7 +110,76 @@ class BoatUsageTests(unittest.TestCase):
             self.assertNotIn('reason', lane)
             self.assertNotIn('work', stdout)
             self.assertNotIn('.claude-work', stdout)
-        self.assertEqual(self.calls(calls), [['limits', '--json']] * 3)
+        self.assertEqual(self.calls(calls), [['limits', '--org', 'personal', '--json']] * 3)
+
+    def test_near_exhaustion_never_reports_100_percent(self):
+        cases = [
+            ('seconds_below_full',
+             {'subscriptionQuotaSeconds': 2000016, 'subscriptionRemainingSeconds': 60,
+              'subscriptionCurrentPeriodEnd': '2030-02-01T00:00:00.000Z'},
+             60, 99.99),
+            ('hours_below_full',
+             {'planIncluded': {'vmHours': 555.56, 'vmHoursRemaining': 1 / 60,
+                               'periodEnd': '2030-02-01T00:00:00.000Z'}},
+             60, 99.99),
+            ('sub_second_hours_positive',
+             {'planIncluded': {'vmHours': 555.56, 'vmHoursRemaining': 0.0001,
+                               'periodEnd': '2030-02-01T00:00:00.000Z'}},
+             1, 99.99),
+            ('hours_exact_zero',
+             {'planIncluded': {'vmHours': 4.0, 'vmHoursRemaining': 0.0,
+                               'periodEnd': '2030-02-01T00:00:00.000Z'}},
+             0, 100),
+        ]
+        for name, body, left_s, pct in cases:
+            with self.subTest(case=name):
+                code, stdout, stderr = self.run_usage(FAKE_BOAT_LIMITS='raw:' + json.dumps(body))
+                self.assertEqual((code, stderr), (0, ''))
+                lane = self.assert_valid_response(stdout)['lanes'][0]
+                self.assertEqual(lane['status'], 'signed-in')
+                self.assertEqual(lane['left'], {'amount': left_s, 'unit': 'seconds'})
+                self.assertEqual(lane['windows'][0]['used_percent'], pct)
+
+    def test_wallet_binding_rejects_org_wallets_and_ignores_active_org_switch(self):
+        calls = os.path.join(self.folder, 'wallet-calls.jsonl')
+        for org_name, expected_rem in (('org-alpha', 1200000), ('org-beta', 800000)):
+            direct = subprocess.run(
+                [os.path.join(FAKE_BIN, 'boat'), 'limits', '--json'],
+                capture_output=True, text=True,
+                env=dict(self.env, FAKE_BOAT_ACTIVE_ORG=org_name), timeout=30,
+            )
+            self.assertEqual(direct.returncode, 0)
+            self.assertEqual(json.loads(direct.stdout)['subscriptionRemainingSeconds'], expected_rem)
+        for env_key in ('BOAT_ORG', 'FAKE_BOAT_ACTIVE_ORG'):
+            for org_name in ('org-alpha', 'org-beta'):
+                with self.subTest(switch=env_key + ':' + org_name):
+                    code, stdout, stderr = self.run_usage(FAKE_BOAT_ARGS=calls, **{env_key: org_name})
+                    self.assertEqual((code, stderr), (0, ''))
+                    lane = self.assert_valid_response(stdout)['lanes'][0]
+                    self.assertEqual((lane['lane'], lane['status']), ('boat:plan:personal', 'signed-in'))
+                    self.assertEqual(lane['left'], {'amount': 5400, 'unit': 'seconds'})
+                    self.assertNotIn('team_syn_', stdout + stderr)
+        with self.subTest(calls='personal_flag'):
+            self.assertEqual(self.calls(calls), [['limits', '--org', 'personal', '--json']] * 4)
+
+        org_payloads = [
+            ('wallet_alpha', {'teamId': 'team_syn_alpha', 'subscriptionQuotaSeconds': 2000000,
+                              'subscriptionRemainingSeconds': 1200000, 'subscriptionCurrentPeriodEnd': '2030-02-01T00:00:00Z'}),
+            ('wallet_beta', {'teamId': 'team_syn_beta', 'subscriptionQuotaSeconds': 2000000,
+                             'subscriptionRemainingSeconds': 800000, 'subscriptionCurrentPeriodEnd': '2030-02-01T00:00:00Z'}),
+            ('team_role_only', {'teamRole': 'member', 'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400}),
+            ('seat_plan', {'hasSeatPlan': True, 'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400}),
+            ('empty_team_id', {'teamId': '', 'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400}),
+        ]
+        for name, body in org_payloads:
+            with self.subTest(rejected=name):
+                code, stdout, stderr = self.run_usage(FAKE_BOAT_LIMITS='raw:' + json.dumps(body))
+                self.assertEqual((code, stderr), (0, ''))
+                lane = self.assert_valid_response(stdout)['lanes'][0]
+                self.assertEqual((lane['lane'], lane['status'], lane.get('reason')),
+                                 ('boat:plan:personal', 'unavailable', 'probe-failed'))
+                self.assertNotIn('left', lane)
+                self.assertNotIn('team_syn_', stdout + stderr)
 
     def test_plan_included_fallback_and_real_zero_reading(self):
         plan_only = json.dumps({
@@ -150,12 +219,10 @@ class BoatUsageTests(unittest.TestCase):
             'org_syn_private_99',
             'acct_syn_private_88',
             'syn-user' + '@' + 'example.invalid',
-            'team_syn_hidden_77',
         ]
         with_ids = json.dumps({
             'accountStatus': 'active',
             'sandboxPlanKey': markers[0],
-            'teamId': markers[3],
             'accountId': markers[1],
             'email': markers[2],
             'subscriptionQuotaSeconds': 7200,
@@ -165,7 +232,7 @@ class BoatUsageTests(unittest.TestCase):
         code, stdout, stderr = self.run_usage(FAKE_BOAT_LIMITS='raw:' + with_ids)
         self.assertEqual((code, stderr), (0, ''))
         lane = self.assert_valid_response(stdout)['lanes'][0]
-        self.assertEqual(lane['lane'], 'boat:plan:default')
+        self.assertEqual(lane['lane'], 'boat:plan:personal')
         self.assertEqual(lane['status'], 'signed-in')
         for marker in markers:
             self.assertNotIn(marker, stdout + stderr)
@@ -184,7 +251,7 @@ class BoatUsageTests(unittest.TestCase):
                 code, stdout, stderr = self.run_usage(**extra)
                 self.assertEqual((code, stderr), (0, ''))
                 lane = self.assert_valid_response(stdout)['lanes'][0]
-                self.assertEqual(lane['lane'], 'boat:plan:default')
+                self.assertEqual(lane['lane'], 'boat:plan:personal')
                 self.assertEqual(lane['status'], 'signed-out')
                 self.assertEqual(lane['windows'], [])
                 self.assertNotIn('left', lane)
@@ -222,7 +289,7 @@ class BoatUsageTests(unittest.TestCase):
                 code, stdout, stderr = self.run_usage(**extra)
                 self.assertEqual((code, stderr), (0, ''))
                 lane = self.assert_valid_response(stdout)['lanes'][0]
-                self.assertEqual(lane['lane'], 'boat:plan:default')
+                self.assertEqual(lane['lane'], 'boat:plan:personal')
                 self.assertEqual(lane['status'], 'unavailable')
                 self.assertEqual(lane['reason'], 'probe-failed')
                 self.assertEqual(lane['message'], 'probe failed')
@@ -282,7 +349,7 @@ class BoatUsageTests(unittest.TestCase):
         self.assertEqual(snapshot(self.state_dir), before_state)
         with open(self.boat_state, encoding='utf-8') as f:
             self.assertEqual(json.load(f)['sandboxes'], initial_sandboxes)
-        self.assertEqual(self.calls(calls), [['limits', '--json']] * 3)
+        self.assertEqual(self.calls(calls), [['limits', '--org', 'personal', '--json']] * 3)
 
     def test_refuses_invalid_or_credential_stdin_without_calling_boat(self):
         calls = os.path.join(self.folder, 'refused-calls.jsonl')
