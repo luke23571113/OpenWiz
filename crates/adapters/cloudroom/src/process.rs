@@ -372,38 +372,19 @@ mod scrub_tests {
 
         fn file(&self, name: &str, text: &str, mode: u32) -> std::path::PathBuf {
             use std::io::Write as _;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            use std::os::unix::fs::OpenOptionsExt;
             let path = self.0.join(name);
-            let executable = mode & 0o111 != 0;
-            let write_to = if executable {
-                self.0.join(format!(".{name}.src"))
-            } else {
-                path.clone()
-            };
+            if mode & 0o111 != 0 {
+                super::tests::place_script_mode(&path, text, mode);
+                return path;
+            }
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(if executable { 0o600 } else { mode })
-                .open(&write_to)
+                .mode(mode)
+                .open(&path)
                 .and_then(|mut f| f.write_all(text.as_bytes()))
                 .unwrap();
-            if executable {
-                let out = Command::new("cp")
-                    .arg("--")
-                    .arg(&write_to)
-                    .arg(&path)
-                    .stdin(Stdio::null())
-                    .output()
-                    .expect("cp runs");
-                assert!(
-                    out.status.success(),
-                    "cp {}: {}",
-                    path.display(),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-                std::fs::remove_file(&write_to).unwrap();
-            }
             path
         }
     }
@@ -436,8 +417,7 @@ exec /usr/bin/env -i \
 "#,
             0o700,
         );
-        let out = Command::new("/bin/sh")
-            .arg(&parent)
+        let out = Command::new(parent)
             .env_clear()
             .env(
                 "OPENWIZ_SYN_2564_TEST_EXE",
