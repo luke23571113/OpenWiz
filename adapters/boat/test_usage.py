@@ -175,6 +175,9 @@ class BoatUsageTests(unittest.TestCase):
             ('json', {'FAKE_BOAT_LEAK': 'limits:json', 'FAKE_MARKER': leak_marker}),
             ('stderr', {'FAKE_BOAT_LEAK': 'limits:stderr', 'FAKE_MARKER': leak_marker}),
             ('http401', {'FAKE_BOAT_LIMITS': 'http401'}),
+            ('pretty_401', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps(
+                {'ok': False, 'status': 401, 'code': 'unauthorized', 'message': 'Synthetic ' + leak_marker}, indent=2
+            )}),
         ]
         for name, extra in signed_out_cases:
             with self.subTest(case=name):
@@ -211,6 +214,7 @@ class BoatUsageTests(unittest.TestCase):
             ('remaining_above_quota', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps({'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 7201})}),
             ('bool_quota', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps({'subscriptionQuotaSeconds': True, 'subscriptionRemainingSeconds': False})}),
             ('bad_period_end', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps({'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400, 'subscriptionCurrentPeriodEnd': '2030-02-30T00:00:00Z'})}),
+            ('conflicting_period_end', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps({'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400, 'subscriptionCurrentPeriodEnd': '2030-02-01T00:00:00Z', 'planIncluded': {'vmHours': 2.0, 'vmHoursRemaining': 1.5, 'periodEnd': '2030-03-01T00:00:00Z'}})}),
             ('bad_plan_included_type', {'FAKE_BOAT_LIMITS': 'raw:' + json.dumps({'subscriptionQuotaSeconds': 7200, 'subscriptionRemainingSeconds': 5400, 'planIncluded': 'broken'})}),
         ]
         for name, extra in cases:
