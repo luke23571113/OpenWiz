@@ -1,0 +1,15 @@
+$ python3 -I docs/evidence/3879/check_runbook.py docs/launch/0.2.0
+# at 539fe71f, before runbook.md exists
+post files: 6 (6 named, 0 in video/)
+FAIL runbook.md is missing
+FAIL dev-to.md: in the schedule 0 times, want 1
+FAIL indie-hackers.md: in the schedule 0 times, want 1
+FAIL product-hunt.md: in the schedule 0 times, want 1
+FAIL reddit.md: in the schedule 0 times, want 1
+FAIL show-hn.md: in the schedule 0 times, want 1
+FAIL x.md: in the schedule 0 times, want 1
+FAIL video/: no 9 AM batch row
+FAIL the release-published check does not come before the schedule
+FAIL support does not route to GitHub issues and discussions via feedback-triage drafts
+result: red
+exit=1
