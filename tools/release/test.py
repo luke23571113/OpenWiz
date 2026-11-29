@@ -1285,6 +1285,9 @@ def load_tests(loader, tests, pattern):
     return tests
 
 
+_RELEASE_DIR = str(Path(__file__).resolve().parent)
+if sys.path[:1] != [_RELEASE_DIR]:
+    sys.path.insert(0, _RELEASE_DIR)
 from test_export_review import ExportFindings
 
 HEAVIEST_FIRST = (
