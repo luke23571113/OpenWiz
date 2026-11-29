@@ -189,9 +189,17 @@ class CloudroomUsage(unittest.TestCase):
             [["cloud", "status", "--json"], ["settings", "usage", "--json"]],
         )
 
-        proc2, body2 = self.run_usage({"accounts": [{"label": "team", "harness": "claude-code"}]})
+        proc2, body2 = self.run_usage(
+            {"accounts": [{"label": "team", "harness": "claude-code", "profile": {"variable": "CLAUDE_CONFIG_DIR", "folder": "~/.claude-team"}}]},
+            env_extra={"FAKE_SETTINGS_USAGE_OUT": json.dumps({"providers": [
+                {"provider": "claude-code", "status": "authenticated",
+                 "windows": [{"label": "Weekly", "usedPercent": 42, "resetsAt": "2030-01-16T23:00:00Z"}]}
+            ]})},
+        )
         self.assert_valid_response(proc2, body2)
-        self.assertEqual(self.by_lane(body2)["cloudroom:claude-code:team"]["status"], "signed-in")
+        team = self.by_lane(body2)["cloudroom:claude-code:team"]
+        self.assertEqual(team["status"], "signed-in")
+        self.assertEqual(team["windows"], [{"label": "Weekly", "used_percent": 42, "resets_at": "2030-01-16T23:00:00Z"}])
 
     def test_no_identifiers_or_diagnostics_leak(self):
         request = {
