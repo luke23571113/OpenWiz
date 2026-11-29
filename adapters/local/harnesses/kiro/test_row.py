@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -92,8 +93,28 @@ with tempfile.TemporaryDirectory(prefix='kiro-packaged-') as scratch, \
     git('add', 'adapters/local')
     git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'local')
     sha = git('rev-parse', 'HEAD').stdout.strip()
-    selected = build_products.drivers(repo, sha)
     packaged = Path(scratch) / 'packaged'
+    manifest_blob = git('rev-parse', 'HEAD:adapters/local/release.json').stdout.strip()
+    read_git = build_products.git
+
+    def fail_manifest_read(root, *args):
+        if args == ('cat-file', 'blob', manifest_blob):
+            raise subprocess.CalledProcessError(1, args)
+        return read_git(root, *args)
+
+    refused = False
+    with patch.object(build_products, 'git', fail_manifest_read):
+        try:
+            build_products.drivers(repo, sha)
+        except subprocess.CalledProcessError as error:
+            refused = error.cmd == ('cat-file', 'blob', manifest_blob)
+    check('a failed manifest read leaves the committed source and worktree intact for retry',
+          refused and git('rev-parse', 'HEAD').stdout.strip() == sha
+          and git('status', '--porcelain').stdout == '' and not packaged.exists())
+
+    selected = build_products.drivers(repo, sha)
+    check('retry selects the Kiro row and retains the two existing packaged rows',
+          all(f'adapters/local/harnesses/{name}/row.json' in selected for name in ('kiro', 'kiro-cli', 'crush')))
     for rel in [*selected, *build_products.KIT]:
         src = (repo / rel) if rel.startswith('adapters/') else (Path(ROOT) / rel)
         dst = packaged / rel
