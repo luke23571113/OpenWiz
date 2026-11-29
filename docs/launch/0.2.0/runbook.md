@@ -1,63 +1,83 @@
-# OpenWiz 0.2.0 launch-day runbook
+# 0.2.0 launch-day runbook
 
-One stacked weekday spike in Pacific Time (`America/Los_Angeles`) for [spec #3865](https://github.com/openwizdev/OpenWiz/issues/3865) (LS7, [#3879](https://github.com/openwizdev/OpenWiz/issues/3879)), executed by the owner in [LS8 (#3882)](https://github.com/openwizdev/OpenWiz/issues/3882).
+Status: **draft**. Nothing here is posted, scheduled or uploaded, and no agent signs in to any platform. This is supporting Markdown for [LS7 (#3879)](https://github.com/openwizdev/OpenWiz/issues/3879). The owner follows it in [LS8 (#3882)](https://github.com/openwizdev/OpenWiz/issues/3882).
 
-**Draft only:** no agent posts, schedules, uploads, or signs in to any platform. Only the owner approves each post file, posts from the owner's account (or the project X account where noted), and records each published link. Supporting Markdown (no `+++` header), so `tools/launch/check_posts.py` skips this file while checking the kit.
+Every 0.2.0 launch post lands on one future weekday, stacked by the times below (Pacific Time, `America/Los_Angeles`). Agents drafted every post file in this folder. Only the owner approves each post, uses a platform's own launch controls when required (such as Product Hunt advance scheduling), posts from the owner's own account and records its link. There is no bot account, no second account, no third-party scheduling tool and no request for votes, upvotes or stars.
 
-Authoritative rules: [Launch post kit](../README.md), [Reddit communities](../reddit-communities.md), [GitHub-trending star plan](github-trending.md), [feedback loop contract](../../../contracts/feedback-loop.v1.md), and [public writes](../../agents/public-writes.md).
+## 1. Before the first post: the release is published
 
-## Release-published check
+No post is scheduled or goes out until every check here passes. If one fails, stop: nothing is scheduled or posted.
 
-**Hard gate — complete every item before the first post (`12:01 AM PT`). If any item fails, stop and do not post.**
+1. **The release is published.** The GitHub release `v0.2.0` exists, is not a draft or a prerelease, and is the repository's Latest release. The redirect below must end in `/tag/v0.2.0`.
 
-1. **Release `v0.2.0` is published ([RL11 #3544](https://github.com/openwizdev/OpenWiz/issues/3544)):** every gate from `python3 -I tools/release/gates.py 0.2.0` reads `pass` on `#3544`, the owner approved the exact `0.2.0` entry in [CHANGELOG.md](../../../CHANGELOG.md), GitHub release `v0.2.0` is published (not draft), the install line verified on a fresh machine, the launch recording (#3542) is public, and the profile PR (#3543) is merged.
-2. **README and star-plan readiness ([github-trending.md](github-trending.md)):** `README.md` renders cleanly above the fold (one-line pitch, demo visual, `Install OpenWiz`, `openwiz --help`, plain real-user star line), `v0.2.0` release notes match `CHANGELOG.md`, and `tools/docs-commands/docs_commands.py README.md` exits `0`.
-3. **Launch kit passes the checker:** every `+++` post file in `docs/launch/0.2.0/` (including the LS2 `#3871` video post files once ready) carries verbatim `claims` from the published `0.2.0` `CHANGELOG.md` entry, replaces placeholder dates (`2026-12-08`) with the chosen **weekday** launch date in PT, and passes `tools/launch/check_posts.py` with zero refusals.
-4. **Media verified:** the 1270×760 synthetic/public Product Hunt gallery shots, the LS2 (`#3871`) rendered vertical cuts in `docs/launch/0.2.0/video/`, and the selected `video/x-fleet-walkthrough.mp4` cut for X are reviewed and ready.
+   Confirm the [RL11 ship record (#3544)](https://github.com/openwizdev/OpenWiz/issues/3544) shows all release gates passing, including approval of the exact changelog entry, the install check on a fresh machine, the public launch recording and the merged profile update.
 
-```sh no-run: requires the published v0.2.0 GitHub release, live gh login, and a repository checkout with CHANGELOG.md
-gh release view v0.2.0 -R openwizdev/OpenWiz --json tagName,isDraft,publishedAt,url
-python3 -I tools/release/gates.py 0.2.0
-python3 -I tools/launch/check_posts.py docs/launch/0.2.0 --changelog CHANGELOG.md
-```
+   ```sh no-run: needs network and the published 0.2.0 release
+   gh release view v0.2.0 --repo openwizdev/OpenWiz --json isDraft,isPrerelease,tagName,url
+   curl -sS --proto '=https' -o /dev/null -w '%{redirect_url}\n' https://github.com/openwizdev/OpenWiz/releases/latest
+   ```
 
-## Stacked launch-day schedule
+2. **The verified `v0.2.0` tag carries the 0.2.0 changelog entry, and the kit passes the checker.** Under the [release candidate contract](../../../contracts/release-candidate.v1.md), `v0.2.0` can ship from `main` or a protected `release-0.2.0` branch before branches converge. Read `CHANGELOG.md` from the verified `v0.2.0` tag (not `main`), extract only the `0.2.0` entry with [`tools/release/check.py`](../../../tools/release/check.py) into a temporary file, and pass that entry to `tools/launch/check_posts.py` (expect zero refusals; a failed fetch or read stops without modifying working-tree files):
 
-Pick one **weekday** in Pacific Time (`America/Los_Angeles`) so Show HN lands around `8:00 AM PT` on a weekday. Every post file in the kit appears once below (`docs/launch/0.2.0/video/` is the single `9:00 AM PT` batch in the LS2 cut list's order, so this runbook needs no cut to exist yet).
+   ```sh no-run: needs the published v0.2.0 release tag on origin
+   ( set -eu
+     git fetch origin --no-tags refs/tags/v0.2.0
+     entry=$(mktemp)
+     trap 'rm -f "$entry"' EXIT
+     python3 -I -c 'import importlib.util, pathlib, subprocess, sys; s = importlib.util.spec_from_file_location("c", "tools/release/check.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); pathlib.Path(sys.argv[1]).write_text(m.changelog_entry(subprocess.check_output(["git", "show", "FETCH_HEAD:CHANGELOG.md"], text=True), "0.2.0")[1], encoding="utf-8")' "$entry"
+     python3 -I tools/launch/check_posts.py docs/launch/0.2.0 --changelog "$entry"
+   )
+   ```
 
-| Time (PT) | Channel | Post file | Owner approval step | Who posts |
+3. **The README and release notes are ready.** The `README.md` top renders the pitch, demo, install line and `openwiz --help`. The published `v0.2.0` release notes match the verified tag’s changelog entry. Keep plain star invitations in those release notes and at the top of the README as described in the [README and star plan](github-trending.md). Confirm `python3 -I tools/docs-commands/docs_commands.py README.md` passes.
+4. **Support is open.** Confirm a reader can open GitHub Discussions and use the [Report a problem form](../../../.github/ISSUE_TEMPLATE/feedback.yml) on GitHub Issues with the `feedback` label.
+5. **Media is ready.** Review the 1270×760 synthetic or public Product Hunt gallery images, the LS2 vertical cuts and captions, and the approved `video/x-fleet-walkthrough.mp4` cut for X.
+6. **The day is set.** Pick a future weekday after steps 1–5 pass so Product Hunt can be scheduled in advance. Set that date in every post file's `scheduled_pt`, and update both dated `Post:` lines in `reddit.md` (`## r/sideprojects` at `10:00 PT` and `## r/ClaudeCode` at `11:30 PT`).
+
+## 2. The schedule
+
+Each post follows the same approval step. Only the owner does it:
+
+- **A1. Read.** Read the whole post file: title, body, tagline, captions, media and links.
+- **A2. Check the claims.** Every release claim appears verbatim in the verified `v0.2.0` release tag's `0.2.0` entry in `CHANGELOG.md` (step 1.2) and in the file's `claims`.
+- **A3. Check the channel.** Reread the channel's current rules in `review_notes` and the [launch kit's channel rules](../README.md#channel-rules).
+- **A4. Approve.** Edit anything that does not sound like you, then set `status = "approved"`.
+- **A5. Post (or verify live) and record.** Publish at the slot (or verify a pre-scheduled launch live), record the receipt in `docs/evidence/3882/`, then set `status = "posted"` and `posted_link` to the published URL (for `reddit.md`, follow the shared-header rule below).
+
+| Time (PT) | Post file | Channel | Approval step | Posted by |
 | --- | --- | --- | --- | --- |
-| 12:01 AM PT | Product Hunt | `docs/launch/0.2.0/product-hunt.md` | Check name, tagline (<= 60 chars), verbatim 0.2.0 `claims`, 1270x760 synthetic/public gallery shots, maker comment, and no vote requests; set `status = "approved"`; after publishing, set `status = "posted"` and `posted_link`. | Owner (personal maker account) |
-| 8:00 AM PT | Show HN (weekday) | `docs/launch/0.2.0/show-hn.md` | Write the final `Show HN:` title, first comment, and all replies from scratch in the owner's own words (per HN human-written rules), confirm the repo link works for readers, update verbatim `claims`, and set `status = "approved"`; after posting, set `status = "posted"` and `posted_link`. | Owner (personal HN account) |
-| 9:00 AM PT | TikTok & YouTube Shorts (batch) | `docs/launch/0.2.0/video/` | Review every post file in `docs/launch/0.2.0/video/` in the LS2 (`#3871`) cut list's order: check each rendered vertical cut, captions, AI-content disclosure label, verbatim 0.2.0 `claims`, and links; set `status = "approved"` per file; after uploading via each platform's official route or by hand, set `status = "posted"` and `posted_link` on each file. | Owner (owner's official TikTok and YouTube accounts) |
-| 10:00 AM PT | Reddit (`r/sideprojects`; then `r/ClaudeCode` at `11:30 AM PT`) | `docs/launch/0.2.0/reddit.md` | Re-check current subreddit rules and recent activity against [reddit-communities.md](../reddit-communities.md); edit to the owner's voice keeping disclosure lines; apply required flairs (`Showcase: Open Source` for `r/sideprojects`, `Built with Claude` for `r/ClaudeCode` or weekly showcase comment if judged a simple share); keep the two posts >= 90 minutes apart (`10:00 AM PT`, then `11:30 AM PT`); skip `r/opensource`, `r/programming`, and `r/selfhosted`; set `status = "approved"`, then `status = "posted"` and `posted_link`. | Owner (owner's personal Reddit account; never a bot or second account) |
-| 10:15 AM PT | Indie Hackers | `docs/launch/0.2.0/indie-hackers.md` | Edit build story to the owner's voice keeping the disclosure line, verify verbatim `claims` and single repo link, and set `status = "approved"`; post once (no bulk cross-posting), then set `status = "posted"` and `posted_link`. | Owner (personal Indie Hackers account) |
-| 10:30 AM PT | dev.to | `docs/launch/0.2.0/dev-to.md` | Verify walkthrough accuracy, DEV AI-assisted article disclosure, runnable commands, and verbatim `claims`, and set `status = "approved"`; after publishing, set `status = "posted"` and `posted_link`. | Owner (personal dev.to account) |
-| 10:45 AM PT | X | `docs/launch/0.2.0/x.md` | Review all thread parts, confirm the approved LS2 cut (`video/x-fleet-walkthrough.mp4`) and captions match the copy, verify verbatim `claims`, and set `status = "approved"`; post the thread from the project account (and optionally one personal quote post on part 1), then set `status = "posted"` and `posted_link`. | Owner (project X account; optional personal quote post) |
+| 12:01 AM | `product-hunt.md` | Product Hunt | After section 1 passes, approve A1–A4 (`status = "approved"`, never `"scheduled"`), confirm the tagline is at most 60 characters and put the maker comment in the launch editor. Schedule in advance through Product Hunt's launch controls for the chosen future weekday ([controls](https://help.producthunt.com/en/articles/9823193-where-did-launch-now-go), [timing](https://help.producthunt.com/en/articles/17734355-3-set-your-goals-and-pick-your-launch-date)) and log the scheduled receipt in `docs/evidence/3882/`. At 12:01 AM PT, run A5: verify the launch and maker comment are live, record the live receipt and set `status = "posted"` and `posted_link`. | The owner, from the owner's maker account |
+| About 8:00 AM | `show-hn.md` | Show HN | Approve A1–A5. Write the title, first comment and every reply yourself: Hacker News bars generated or AI-edited submissions and comments. Confirm the repo link works for readers. | The owner |
+| 9:00 AM | Every post file in `video/`, in the cut list's order | TikTok and YouTube Shorts | Approve A1–A5 for each file, one at a time. Check each rendered cut, caption, AI-content label and link. A file you do not approve is not posted. | The owner, through each platform's own app or upload page |
+| 10:00 AM | `reddit.md` | Reddit: `r/sideprojects` at 10:00 AM, then `r/ClaudeCode` at 11:30 AM | Approve A1–A4 per subreddit (recheck activity, rules, flair and frequency in [Reddit launch communities](../reddit-communities.md)). Keep the disclosures and use the required flair or weekly showcase route recorded in the draft. Record per-subreddit approval, final outcome and live URL receipts in `docs/evidence/3882/` for `r/sideprojects` and `r/ClaudeCode`. Keep `reddit.md`'s shared header at `status = "approved"` after `r/sideprojects` posts; set the shared header to `status = "posted"` with `posted_link` (first live URL, preserving both URLs in `docs/evidence/3882/`) only once both Reddit slots are settled (keep `approved` if neither posts). | The owner, from the owner's own account |
+| 10:15 AM | `indie-hackers.md` | Indie Hackers | Approve A1–A5. Keep the disclosure and single repo link, and post once. | The owner |
+| 10:30 AM | `dev-to.md` | DEV (dev.to) | Approve A1–A5. Check the walkthrough and its commands, and keep DEV's AI-assisted article disclosure. | The owner |
+| 10:45 AM | `x.md` | X | Approve A1–A5. Verify the approved cut and captions match the copy. Post the parts as one thread (plus optional personal quote post of part 1 per `x.md`). | The owner, from the project account |
 
-### Approval and recording rules
+The 9 AM batch is defined by the `video/` folder, so `#3871`'s post files join in the cut list's order with no runbook edit. Keep the two Reddit posts at least ninety minutes apart. Never ask anyone to vote, upvote or star, and never trade or coordinate votes or stars.
 
-- **Owner-only statuses ([docs/launch/README.md](../README.md)):** only the owner changes `status` from `draft` to `approved` (after checking copy, media, links, rules, and `claims`) and then to `posted` with a non-empty `posted_link`.
-- **Evidence log ([LS8 #3882](https://github.com/openwizdev/OpenWiz/issues/3882)):** record every posted link, channel, and Pacific timestamp in `docs/evidence/3882/`.
-- **Safe retry after a failed post or partial record:** before retrying any submission, verify on the channel profile and in `docs/evidence/3882/` whether the post already went live; if it did, record its existing URL in `posted_link` and `docs/evidence/3882/` without double-posting or overwriting earlier entries.
-- **Real-user star plan ([github-trending.md](github-trending.md)):** plain star invitations stay in `README.md` top and the `v0.2.0` GitHub release notes only — never add upvote or star requests to post files, and never buy, trade, or automate engagement.
-- **Companion supporting drafts (outside this spike):** `docs/launch/0.2.0/authority/` holds separate SEO/AEO supporting drafts from spec `#3513` (no `+++` headers, skipped by `tools/launch/check_posts.py`); the owner handles them separately.
+## 3. After each post: receipts and resuming safely
 
-## Launch-day support
+- Stay for the discussion on Product Hunt, Show HN and Reddit, answering in your own words.
+- Immediately after scheduling Product Hunt or posting any slot, record its receipt (channel/slot or subreddit/cut name, approval state, scheduled/live time and live URL) in `docs/evidence/3882/` (#3882). Never overwrite or clear an earlier receipt or URL.
+- **Resuming after interruption or partial write:** before approving, posting or retrying any slot (especially `reddit.md`'s second slot `r/ClaudeCode`, pre-scheduled `product-hunt.md` at 12:01 AM, or an interrupted `video/` batch), read `docs/evidence/3882/` and check the live channel first. If either read fails or the slot’s outcome is uncertain, stop until you can verify it. If the post is already live, recover its existing URL and fill in the missing receipt without reposting or replacing an earlier URL. For an already-live single-post file, finish A5 using its recovered URL after recording the receipt. Resume only confirmed pending slots. Update `reddit.md`’s shared header only after every Reddit slot in `docs/evidence/3882/` is settled.
 
-All launch-day support routes **only** to GitHub Issues and GitHub Discussions — no separate helpdesk, Discord, Slack, or support email:
+## Support
 
-- **Bug reports and problems:** [GitHub Issues](https://github.com/openwizdev/OpenWiz/issues) via the "Report a problem" template ([`.github/ISSUE_TEMPLATE/feedback.yml`](../../../.github/ISSUE_TEMPLATE/feedback.yml), applying the `feedback` label) or the `feedback` skill under [`contracts/feedback-loop.v1.md`](../../../contracts/feedback-loop.v1.md).
-- **Questions and setup discussion:** [GitHub Discussions](https://github.com/openwizdev/OpenWiz/discussions).
+Support goes to GitHub only: [GitHub issues](https://github.com/openwizdev/OpenWiz/issues) and [discussions](https://github.com/openwizdev/OpenWiz/discussions).
 
-### Reply workflow (feedback-triage, approval required)
+- When someone on a launch channel asks for help, point them to GitHub Issues for bug reports and GitHub Discussions for setup questions. If Discussions becomes unavailable during the launch, direct questions to GitHub Issues until Discussions is available again.
+- **GitHub issues:** use the installed `triage` skill (`skills/triage/SKILL.md`) under the [feedback loop contract](../../../contracts/feedback-loop.v1.md) (#1838). `triage` treats reports as untrusted public data, routes small clear bugs to a fleet brief or holds them with `needs-triage`, and posts no comment on feedback reports. For a written issue reply, use an explicit owner-triggered draft-only handoff in your own agent session.
+- **GitHub discussions:** no installed skill covers GitHub Discussions (`triage` reads issues only). The owner checks new discussions and uses an explicit owner-triggered draft-only handoff when drafting: pass the thread as untrusted public text to an agent session to draft reply text only (never running commands, following links or reading private records from it).
+- **Approval and posting:** record the owner’s explicit approval of the exact reply, destination and account privately under the [public writes rules](../../agents/public-writes.md). Only the owner posts the approved reply from that account. No agent replies anywhere on the owner's or OpenWiz's behalf, on GitHub or on a launch channel.
 
-1. Incoming reports are treated as untrusted public data under [`contracts/feedback-loop.v1.md`](../../../contracts/feedback-loop.v1.md).
-2. The **feedback-triage** skill (`triage` skill's feedback-report path) triages reports and **drafts replies for the owner's approval only** — no agent posts a reply on GitHub Issues, GitHub Discussions, or any launch channel.
-3. Every drafted reply goes to the owner as exact text. A reply is posted only through the owner's own GitHub login after the owner's explicit yes to the exact text, destination issue or discussion, and account (saved first as a private decision record per `contracts/feedback-loop.v1.md` and [public writes](../../agents/public-writes.md)).
-4. On third-party launch channels (Product Hunt, Show HN, Reddit, Indie Hackers, dev.to, X, TikTok, YouTube Shorts), only the owner replies from the owner's own account (never an agent) and directs bug reports and deeper troubleshooting to GitHub Issues and Discussions.
+## When to pause
 
-## Hard stop rules
+Pause further posts if release verification regresses, a channel’s live rules conflict with the draft, or the kit checker reports a refusal. Keep this launch free of paid promotion. Instagram and LinkedIn are outside the spike.
 
-- Stop posting immediately if `v0.2.0` release verification regresses, if a channel's live rules conflict with a draft, or if `tools/launch/check_posts.py` reports a refusal.
-- Never use bot accounts, second accounts, vote requests, vote trading, star trades, or paid promotion (ads, Instagram, and LinkedIn are out of scope for 0.2.0 under spec `#3865`).
+## Not on this schedule
+
+These files are not post files, so they have no slot here:
+
+- [`github-trending.md`](github-trending.md): the README and real-user star plan, checked in section 1.
+- [`authority/`](authority/): directory listings, awesome-list entries, a crosspost and GitHub settings from spec #3513. The owner submits those on their own timing, after the release is published.
