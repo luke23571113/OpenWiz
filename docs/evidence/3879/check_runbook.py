@@ -1,5 +1,4 @@
-"""Structural check of docs/launch/0.2.0/runbook.md against the kit (#3879)."""
-import pathlib, re, sys
+import pathlib, sys
 kit = pathlib.Path(sys.argv[1])
 book = kit / "runbook.md"
 fails = []
