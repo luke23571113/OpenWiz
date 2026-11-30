@@ -596,6 +596,7 @@ class Kit(unittest.TestCase):
         k.groups, k.sessions, k.owned, k.hidden = set(), set(), {}, set()
         k.ps_session = None
         k.seen, k.env, k.listed_pids, k.since = False, {}, set(), 0
+        k.folders, k.asked, k.learners, k.no_folders = set(), set(), [], False
         return k
 
     def _environment_reads(self, calls):
