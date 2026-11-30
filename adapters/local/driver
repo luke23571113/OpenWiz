@@ -1382,6 +1382,7 @@ def group_ended(sup):
         os.killpg(sup.pid, signal.SIGKILL)
     except OSError:
         pass
+    sup.kill()
     sup.wait()
     deadline = time.monotonic() + 2
     while True:
