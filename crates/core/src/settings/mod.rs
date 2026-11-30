@@ -1,4 +1,5 @@
 mod check;
+pub mod history;
 mod read;
 mod write;
 
