@@ -269,7 +269,13 @@
           "synthetic_bo"
         ]
       }
-    ]
+    ],
+    "people_file": {
+      "repository": "synthetic-owner/synthetic-customers",
+      "path": "people.json",
+      "blob": "4c3f0dc7527e14362dcab83cb9b19e1f44083866",
+      "verified": 2
+    }
   },
   "privacy-gate-passed": {
     "schema": "openwiz.customer-loop.v1",
@@ -429,11 +435,12 @@
     "drafts": [
       {
         "person": "person-ada",
+        "item": "item-bug-1",
         "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
         "ledger": {
           "schema": "openwiz.context-engine.v1",
           "kind": "ledger-item",
-          "id": "item-shipped-1",
+          "id": "item-bug-1-shipped-9.5.0",
           "state": {
             "kind": "Reply",
             "draft": "The fix for the export button shipped in 9.5.0. Update when you can, and thanks again for telling me.",
@@ -546,11 +553,12 @@
     "drafts": [
       {
         "person": "person-ada",
+        "item": "item-bug-1",
         "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
         "ledger": {
           "schema": "openwiz.context-engine.v1",
           "kind": "ledger-item",
-          "id": "item-shipped-1",
+          "id": "item-bug-1-shipped-9.5.0",
           "state": {
             "kind": "Reply",
             "draft": "The fix for the export button shipped in 9.5.0. Update when you can, and thanks again for telling me.",

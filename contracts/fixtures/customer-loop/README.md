@@ -15,9 +15,16 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
   schema refuses the result. A row with no `value` removes the field; a `join`
   row sets the field to its fragments joined in memory, so no secret shape rests
   on disk. Paths are arrays of property names or zero-based array indices.
+- `people-file.json` is the exact bytes of a private `people.json`; the valid
+  bug item's `people_file.blob` is its Git blob id, and its `verified_literals`
+  are what the filer rebuilds from it.
+- `retry.json` holds release follow-up retries: the private files before and
+  after a run that finishes an interrupted one, with one draft per item.
 - `red-run.txt` is the failing run before the schema and fixtures existed;
   `red-run-review.txt` the failing run before the review fixes (verified
-  literals, the unavailable gate, release evidence and the retry record).
+  literals, the unavailable gate, release evidence and the retry record);
+  `red-run-recheck.txt` the failing run before the people-file hand-off and the
+  fixed it-shipped draft id.
 
 | Case | Valid record | Rule |
 | --- | --- | --- |
@@ -55,6 +62,9 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
 | bug-literals-missing | `bug-item` | The filer gets every verified person's literals with the bug item. |
 | bug-literals-empty | `bug-item` | An empty literals list is no list: it refuses. |
 | bug-literals-person | `bug-item` | Each verified person brings at least one literal. |
+| people-file-missing | `bug-item` | The hand-off names the private people file it was built from. |
+| people-file-blob | `bug-item` | The people file is named by its exact Git blob id. |
+| people-file-count | `bug-item` | The hand-off states how many verified people the file holds. |
 | gate-owner-literals | `privacy-gate-passed` | The owner's literals list is required. |
 | gate-people-literals | `privacy-gate-passed` | A gate that ran checked at least one verified person's literals. |
 | unavailable-never-passes | `privacy-gate-unavailable` | Missing literals refuse; they never pass as an empty list. |
@@ -75,6 +85,8 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
 | release-fix-evidence | `release-closing` | A closed issue names the fix the published version contains. |
 | release-published | `release-closing` | Only a published version closes issues. |
 | shipped-draft | `release-closing` | The it-shipped note is a draft the loop never sends. |
+| shipped-draft-id | `release-closing` | An it-shipped draft's id is its item's id, `-shipped-`, then the version. |
+| shipped-draft-item | `release-closing` | An it-shipped draft names the item it follows up. |
 | release-proof | `release-closing` | Done carries the release's link as proof. |
 | retry-public-state | `release-closing-retry` | Each closed issue says whether this run posted or found the public close. |
 | stripe-name | `pass-request` | The Stripe key is looked up only by its fixed name. |

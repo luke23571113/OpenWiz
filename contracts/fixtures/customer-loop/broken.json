@@ -63,5 +63,10 @@
   {"case": "gate-people-literals", "valid": "privacy-gate-passed", "at": ["literals", "people"], "value": 0},
   {"case": "unavailable-never-passes", "valid": "privacy-gate-unavailable", "at": ["result"], "value": {"outcome": "passed"}},
   {"case": "release-fix-evidence", "valid": "release-closing", "at": ["closed", 0, "fix"]},
-  {"case": "retry-public-state", "valid": "release-closing-retry", "at": ["closed", 0, "public"], "value": "retried"}
+  {"case": "retry-public-state", "valid": "release-closing-retry", "at": ["closed", 0, "public"], "value": "retried"},
+  {"case": "people-file-missing", "valid": "bug-item", "at": ["people_file"]},
+  {"case": "people-file-blob", "valid": "bug-item", "at": ["people_file", "blob"], "value": "people.json"},
+  {"case": "people-file-count", "valid": "bug-item", "at": ["people_file", "verified"], "value": 0},
+  {"case": "shipped-draft-id", "valid": "release-closing", "at": ["drafts", 0, "ledger", "id"], "value": "item-shipped-1"},
+  {"case": "shipped-draft-item", "valid": "release-closing", "at": ["drafts", 0, "item"]}
 ]

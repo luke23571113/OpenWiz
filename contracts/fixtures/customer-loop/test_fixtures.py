@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import copy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -144,6 +145,40 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(set(re.findall(r'(?m)^\| ([a-z][\w-]+) \| `', self.readme)), names)
         self.assertEqual(used, set(self.good), 'every valid record anchors at least one rule')
 
+    def test_the_filer_can_check_the_hand_off_covers_every_verified_person(self):
+        # comment-ok: catches: a partial hand-off hiding another verified person's details from the public check.
+        data = (HERE / 'people-file.json').read_bytes()
+        bug = self.good['bug-item']
+        self.assertEqual(strict(data.decode('utf-8')), self.good['people'])
+        self.assertEqual(handoff_problems(bug, data), [])
+        partial = dict(bug, verified_literals=bug['verified_literals'][:1])
+        self.assertTrue(self.valid(partial))
+        self.assertEqual(handoff_problems(partial, data), ['incomplete hand-off'])
+        self.assertEqual(handoff_problems(bug, data.replace(b'Synthetic Bo', b'Synthetic Bea')), ['stale people file'])
+        draft = dict(bug['draft'], title='Synthetic Bo cannot export from the settings page')
+        self.assertEqual(person_literal_hits(bug['draft'], bug), [])
+        self.assertEqual(person_literal_hits(draft, bug), ['person-bo'])
+        self.assertNotEqual(bug['person'], 'person-bo')
+
+    def test_a_release_retry_finishes_the_private_follow_up_once(self):
+        # comment-ok: catches: a retried release run writing a second it-shipped draft or leaving the item pending.
+        cases = strict((HERE / 'retry.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(cases), 2)
+        for case in cases:
+            with self.subTest(retry=case['case']):
+                self.assertEqual(follow_up_problems(case, self.valid), [])
+                twice = copy.deepcopy(case)
+                twice['after']['waiting_on_you']['entries'] *= 2
+                self.assertEqual(follow_up_problems(twice, self.valid),
+                                 ['after waiting_on_you is invalid', 'not exactly one it-shipped draft per item, under its fixed id'])
+                renamed = copy.deepcopy(case)
+                renamed['after']['waiting_on_you']['entries'][0]['ledger']['id'] = 'item-shipped-1'
+                self.assertIn('not exactly one it-shipped draft per item, under its fixed id',
+                              follow_up_problems(renamed, self.valid))
+                pending = copy.deepcopy(case)
+                pending['after']['customer_file'] = case['before']['customer_file']
+                self.assertIn('item-bug-1 is not Done with the release', follow_up_problems(pending, self.valid))
+
     def test_no_fixture_or_example_holds_a_real_identifier(self):
         # comment-ok: catches: a real-looking email, number, link, handle or token landing in a public fixture.
         texts = [CONTRACT.read_text(encoding='utf-8'), self.readme]
@@ -154,7 +189,50 @@ class Fixtures(unittest.TestCase):
         self.assertEqual([len(real_looking(x)) for x in planted], [1, 1, 1, 1])
 
 
+def git_blob(data):
+    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+
+
+def literals_of(people):
+    return [{'person': p['id'], 'literals': list(dict.fromkeys([p['name']] + [i['handle'] for i in p['identities']]))}
+            for p in people['verified']]
+
+
+def handoff_problems(bug, file_bytes):
+    if git_blob(file_bytes) != bug['people_file']['blob']:
+        return ['stale people file']
+    people = strict(file_bytes.decode('utf-8'))
+    if len(people['verified']) != bug['people_file']['verified'] or literals_of(people) != bug['verified_literals']:
+        return ['incomplete hand-off']
+    return []
+
+
+def person_literal_hits(draft, bug):
+    text = (draft['title'] + '\n' + draft['body']).casefold()
+    return sorted({e['person'] for e in bug['verified_literals'] for lit in e['literals'] if lit.casefold() in text})
+
+
+def follow_up_problems(case, valid):
+    problems = [f'{side} {name} is invalid' for side in ('before', 'after')
+                for name, record in case[side].items() if not valid(record)]
+    suffix = f"-shipped-{case['version']}"
+    linked = [i for i in case['after']['customer_file']['items'] if {'rel': 'issue', 'link': case['issue']} in i['links']]
+    for i in linked:
+        if i['ledger']['state'] != {'kind': 'Done', 'proof': {'link': case['release']}} \
+                or {'rel': 'release', 'link': case['release']} not in i['links']:
+            problems.append(f"{i['ledger']['id']} is not Done with the release")
+    def drafts(side):
+        return [e['ledger'] for e in case[side]['waiting_on_you']['entries']
+                if e['about'] == 'draft' and e['ledger']['id'].endswith(suffix)]
+    if sorted(x['id'] for x in drafts('after')) != sorted(i['ledger']['id'] + suffix for i in linked):
+        problems.append('not exactly one it-shipped draft per item, under its fixed id')
+    if any(x not in drafts('after') for x in drafts('before')):
+        problems.append('a draft an earlier run wrote was rewritten or lost')
+    return problems
+
+
 def real_looking(text):
+    text = re.sub(r'\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b', '', text)
     found = [e for e in re.findall(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', text) if not re.search(r'@example\.(com|invalid)$', e)]
     found += [n for n in re.findall(r'\+?\d[\d .-]{6,}\d', text)
               if not re.fullmatch(r'[\d.]+|\d{4}-\d\d-\d\d.*', n) and not re.search(r'555[ .-]?01\d\d$', n)]
