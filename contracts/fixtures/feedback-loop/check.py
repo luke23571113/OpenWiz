@@ -215,7 +215,6 @@ def check_from_a_user(case, c):
 
 
 def brief_lines(brief, report, c, fau):
-    # Revision 3: only a from-a-user brief names its report on the non-closing line, directly above the link.
     lines = brief['body'].split('\n')
     rule = c['from_a_user']
     opens = [x for x in lines if re.fullmatch(rule['open_line'], x)]

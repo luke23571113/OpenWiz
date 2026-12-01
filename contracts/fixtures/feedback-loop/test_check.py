@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
@@ -188,7 +191,30 @@ class PlantedBreaks(unittest.TestCase):
                      "{'type': 'input', 'id': 'setup', 'required': False}, "
                      "{'type': 'checkboxes', 'id': 'public-words', 'required': True}]")
 
-    # Revision 3: the from-a-user route (#4894).
+    def test_a_failed_customer_fixture_read_can_be_retried_without_changing_data(self):
+        original_read = Path.read_text
+
+        def verify(root):
+            fixtures = root / check.FIXTURES
+            fixture = fixtures / 'triage-from-a-user-to-a-fleet.json'
+            before = {path: path.read_bytes() for path in fixtures.glob('*.json')}
+
+            def unavailable(path, *args, **kwargs):
+                if path == fixture:
+                    raise PermissionError('synthetic fixture read failed')
+                return original_read(path, *args, **kwargs)
+
+            failure = StringIO()
+            with patch.object(Path, 'read_text', unavailable), redirect_stdout(failure):
+                self.assertEqual(check.main(['check.py', str(root)]), 2)
+            self.assertIn('synthetic fixture read failed', failure.getvalue())
+            self.assertNotIn('check: ok', failure.getvalue())
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+            self.assertEqual(check.check(root), [])
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+        self.assertEqual(planted(verify), [])
+
     def test_a_from_a_user_issue_is_a_report_only_from_a_record_author(self):
         self.refused(case('from-a-user-report', lambda d: d['input']['issue'].update(author='synthetic-user')),
                      'from-a-user-report.json: is_report is False, the case expects True', 'fixtures: no from a user case')

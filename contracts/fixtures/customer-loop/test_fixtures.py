@@ -27,7 +27,6 @@ def strict(text):
 
 
 def matches(value, rule, schema, schemas):
-    """A small 2020-12 subset: enough for these two schemas, refusing any keyword it does not implement."""
     if type(rule) is bool:
         return rule
     if set(rule) - KEYWORDS:
@@ -135,7 +134,7 @@ class Fixtures(unittest.TestCase):
                 parent = record
                 for key in case['at'][:-1]:
                     parent = parent[key]
-                if 'join' in case:  # a secret shape kept split on disk, joined in memory only
+                if 'join' in case:
                     parent[case['at'][-1]] = ''.join(case['join'])
                 elif 'value' in case:
                     parent[case['at'][-1]] = case['value']
