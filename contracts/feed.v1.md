@@ -46,6 +46,17 @@ and no card is ever built from chat text or local logs.
   than empty. Inside a valid file, every source the producer could not read
   appears in `unavailable` with its reason; `unavailable` is always present
   (`[]` when every source succeeded). Fixture: `unavailable-source.json`.
+- **One record never empties the feed:** the producer checks each card
+  against `#/$defs/card` before writing. If only its `title` is refused by
+  the privacy guard (`#/$defs/no_private`), the card stays, with the fixed
+  title `Title withheld by the privacy guard`, so it still shows, pings and
+  links to the record. If a card is still refused, the producer leaves it
+  out of `cards` and adds one `unavailable` entry with `source` `cards` and
+  `reason` `record withheld by the privacy guard`. Public GitHub names are
+  never refused for their shape alone: `record.repository`, `id` and
+  `link` carry only `#/$defs/no_key` (for example `syn-owner/org_tools`),
+  and a title such as `Bump lodash@4.17.21 in /web` is not an email.
+  Fixture: `title-withheld.json`.
 
 ## Fields
 
@@ -62,7 +73,7 @@ A UTC time is `YYYY-MM-DDTHH:MM:SSZ`. No extra field is allowed anywhere.
 | `cards[].id` | string | Stable across runs, derived from the GitHub record as the Card kinds table fixes |
 | `cards[].kind` | enum (8 kinds) | One of the eight kinds in the Card kinds table |
 | `cards[].needs_owner` | boolean | `true` only while open and waiting on the owner; always `false` when resolved or scroll-only |
-| `cards[].title` | single-line string (1..240) | The GitHub record's own public title; never chat text or private data |
+| `cards[].title` | single-line string (1..240) | The GitHub record's own public title, or `Title withheld by the privacy guard` when the privacy guard refuses it; never chat text or private data |
 | `cards[].link` | GitHub HTTPS URL | Direct URL to the issue, pull request or `#issuecomment-<id>` matching `record` |
 | `cards[].record` | object | The GitHub record the card came from |
 | `cards[].record.repository` | `owner/name` | GitHub repository holding the record |
@@ -222,9 +233,13 @@ so a reopened record with the same `id` never pings twice. Fixtures:
 No key or token value, account or thread identifier, email address, user
 home path or chat text may appear in any card, `unavailable` entry, comment
 form or ledger entry. Every free string in `feed.v1.schema.json` enforces
-`#/$defs/no_private`, and structured ids/links enforce
-`#/$defs/no_private_id`. Card fixtures: `card-key-shaped.json`,
-`card-email.json`, `card-account-id.json`.
+`#/$defs/no_private`; GitHub names (`record.repository`, card `id`, `link`)
+enforce only `#/$defs/no_key`, because their patterns already admit no `@`
+or path and GitHub allows names such as `org_tools`. An email's last domain
+label is letters, so a version such as `lodash@4.17.21` is not one. A
+refused title is withheld, never the whole feed (see "One record never
+empties the feed"). Card fixtures: `card-key-shaped.json`,
+`card-email.json`, `card-account-id.json`, `title-withheld.json`.
 
 ## Rules
 
@@ -269,7 +284,8 @@ It validates every valid and invalid feed fixture, both blocker states, all
 four valid and twelve invalid comment forms, sixteen resolution transitions
 across all eight kinds, the one-ping ledger and second-sighting rule, the
 Fields and Card kinds tables against the schema, and the synthetic-only
-privacy scan. Its red run is in `evidence/red.txt`.
+privacy scan. Its red runs are in `evidence/` (`red.txt`, then one per
+review fix).
 
 ## Gaps
 

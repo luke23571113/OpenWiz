@@ -526,7 +526,7 @@ class FeedContract(unittest.TestCase):
                 for index, value in enumerate(node):
                     yield from walk_strings(value, f"{at}/{index}")
 
-        guards = ({"$ref": "#/$defs/no_private"}, {"$ref": "#/$defs/no_private_id"})
+        guards = ({"$ref": "#/$defs/no_private"}, {"$ref": "#/$defs/no_private_id"}, {"$ref": "#/$defs/no_key"})
         for at, node in walk_strings(self.schema):
             if at.endswith("/resolved_at"):
                 continue
@@ -587,7 +587,7 @@ class FeedContract(unittest.TestCase):
         self.assertTrue(SETTINGS_DOC.is_file())
 
     def test_nothing_real_in_contract_schema_or_fixtures(self):
-        shapes = {k: v for k, v in self.schema["$defs"].items() if k not in {"no_private", "no_private_id"}}
+        shapes = {k: v for k, v in self.schema["$defs"].items() if k not in {"no_private", "no_private_id", "no_key"}}
         self.assertIsNone(REAL_PRIVATE.search(json.dumps({**self.schema, "$defs": shapes})), "the schema")
         for path in [DOC] + sorted(p for p in HERE.rglob("*") if p.is_file() and p.suffix != ".py"):
             with self.subTest(path.name):

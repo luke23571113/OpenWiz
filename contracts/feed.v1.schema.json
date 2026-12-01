@@ -14,11 +14,18 @@
     "unavailable": {"type": "array", "items": {"$ref": "#/$defs/unavailable_source"}}
   },
   "$defs": {
-    "no_private_id": {
-      "description": "Refuses key or token prefixes, emails, account or thread identifiers, and home-directory paths.",
+    "no_key": {
+      "description": "Refuses key or token prefixes. GitHub names (repository, card id, link) carry only this guard, so a public name such as syn-owner/org_tools stays valid.",
       "not": {
-        "pattern": "sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\\.|-----BEGIN|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+|\\b(acct|usr|user|org|team|proj|prj|mch|auto|thr|cr)_[A-Za-z0-9_-]{3,}|/(Users|home)/"
+        "pattern": "sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_|glpat-|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\\.|-----BEGIN"
       }
+    },
+    "no_private_id": {
+      "description": "Refuses key or token prefixes, emails (the last domain label is letters, so lodash@4.17.21 is not one), account or thread identifiers, and home-directory paths.",
+      "allOf": [
+        {"$ref": "#/$defs/no_key"},
+        {"not": {"pattern": "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}|\\b(acct|usr|user|org|team|proj|prj|mch|auto|thr|cr)_[A-Za-z0-9_-]{3,}|/(Users|home)/"}}
+      ]
     },
     "no_private": {
       "description": "Refuses private identifiers and long raw token runs wherever a free string may stand.",
@@ -35,7 +42,7 @@
     "repo": {
       "type": "string",
       "pattern": "^[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}$",
-      "allOf": [{"$ref": "#/$defs/no_private_id"}]
+      "allOf": [{"$ref": "#/$defs/no_key"}]
     },
     "label": {
       "type": "string",
@@ -86,12 +93,12 @@
     "card_id": {
       "type": "string",
       "pattern": "^((spec|release|key|setting|quota|driver):[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]*:[1-9][0-9]*|pr:[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]*@[0-9a-f]{40}|blocker:[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]*(:[1-9][0-9]*)?)$",
-      "allOf": [{"$ref": "#/$defs/no_private_id"}]
+      "allOf": [{"$ref": "#/$defs/no_key"}]
     },
     "github_link": {
       "type": "string",
       "pattern": "^https://github\\.com/[A-Za-z0-9](-?[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}/(issues|pull)/[1-9][0-9]*(#issuecomment-[1-9][0-9]*)?$",
-      "allOf": [{"$ref": "#/$defs/no_private_id"}]
+      "allOf": [{"$ref": "#/$defs/no_key"}]
     },
     "card": {
       "type": "object",
