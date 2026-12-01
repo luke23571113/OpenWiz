@@ -1153,6 +1153,57 @@ fn pairing_store_refuses_once_its_directory_is_opened_or_replaced() {
     assert!(store.verify_token(&token), "issuing dropped the credential");
 }
 
+fn finishes_within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(5)).ok()
+}
+
+#[test]
+fn pairing_store_refuses_a_named_pipe_without_blocking() {
+    let home = Scratch::new("pair-fifo");
+    let state = home.private_dir("state");
+    let mut store = PairingStore::open(&state).expect("open store");
+    let code = store.issue_code().unwrap();
+    let token = store.exchange_code(&code, Surface::Cli).unwrap().unwrap();
+    let ghost = state.join("ghost");
+    for name in ["pairing.json", "pairing.lock"] {
+        let entry = ghost.join(name);
+        let saved = fs::read(&entry).unwrap();
+        fs::remove_file(&entry).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&entry)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo {name}");
+
+        let (tok, mut held) = (token.clone(), store);
+        let (verified, back) = finishes_within(move || (held.verify_token(&tok), held))
+            .unwrap_or_else(|| panic!("verify blocked on a pipe at {name}"));
+        assert!(!verified, "verified through a pipe at {name}");
+        store = back;
+        let issued = finishes_within(move || {
+            let r = store.issue_code().is_ok();
+            (r, store)
+        })
+        .unwrap_or_else(|| panic!("issue blocked on a pipe at {name}"));
+        assert!(!issued.0, "issued through a pipe at {name}");
+        store = issued.1;
+        let dir = state.clone();
+        let reopened = finishes_within(move || PairingStore::open(&dir).is_ok())
+            .unwrap_or_else(|| panic!("open blocked on a pipe at {name}"));
+        assert!(!reopened, "opened a store with a pipe at {name}");
+
+        fs::remove_file(&entry).unwrap();
+        fs::write(&entry, &saved).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(store.verify_token(&token), "restored {name} should verify");
+    }
+}
+
 fn held_by_a_trickle(port: u16, first: Vec<u8>, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect loopback");
     thread::spawn(move || {
