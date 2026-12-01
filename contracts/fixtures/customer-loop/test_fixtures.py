@@ -101,6 +101,8 @@ class Fixtures(unittest.TestCase):
                 self.assertEqual(record['schema'], VERSION)
                 self.assertTrue(self.valid(record))
                 self.assertIn(f'`{name}`', self.readme)
+                for draft in record['drafts'] if record['kind'] == 'release-closing' else []:
+                    self.assertEqual(draft['ledger']['id'], f"{draft['item']}-shipped-{record['version']}")
         examples = [strict(b) for b in re.findall(r'(?ms)^~~~json\n(.*?)^~~~$', CONTRACT.read_text(encoding='utf-8'))]
         self.assertCountEqual(examples, list(self.good.values()) + list(self.reused.values()))
 

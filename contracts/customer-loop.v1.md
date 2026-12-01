@@ -298,8 +298,9 @@ engine `ledger` item with exactly one closed state, and its `links`:
 waiting for the owner, until Needs-you cards exist; each pass also prints one
 line in the Wiz chat when the list grew. Each entry is one of:
 
-- `draft`: a pending Reply for a verified `person`. Once the owner approves or
-  declines it, it leaves this file and stays in the customer file.
+- `draft`: a pending Reply for a verified `person`. This file is a draft's
+  only copy while it is pending; once the owner approves or declines it, it
+  leaves this file.
 - `verify`: a proposal to verify one `identity`; its Decide state's question
   asks, and its `recommendation` is the one-line reason.
 - `privacy-refusal`: the privacy gate refused the issue draft for `item`; it
@@ -403,13 +404,21 @@ the **issue draft**, and the `hold`.
   to that exact text.
 - `verified_literals` hands the filer, in memory, every verified person's
   identifying literals: one entry per person in `people.json`'s `verified`
-  list (not only the reporter), each with that person's `name` and every
-  identity `handle` (numbers, emails, handles). The pass builds it from the
-  `people.json` it has just read back from the private target, in the same run;
-  the filer never reads the private repository itself and never writes the list
-  anywhere. A bug item without it, with an empty list, or with a person with no
-  literal is refused by the schema, so the filer has no way to treat a missing
-  list as empty.
+  list, in that order (not only the reporter), each with that person's `name`
+  then every identity `handle` (numbers, emails, handles) in order, without
+  repeats. The pass builds it from the `people.json` it has just read back from
+  the private target, in the same run. The filer never writes the list
+  anywhere.
+- `people_file` binds that hand-off to its source: the private `repository`,
+  `path` exactly `people.json`, the file's Git `blob` id, and the number of
+  `verified` people it holds. Before the gate, the filer reads back the private
+  target (as "The private target" says, read-only), reads `people.json` on its
+  default branch, and checks that the file's blob id is `blob`, that it parses
+  as a `people` record holding exactly `verified` verified people, and that the
+  literals it rebuilds from it, by the rule above, equal `verified_literals`.
+  Any other answer (an unreadable file, a newer blob, another count, a missing
+  or different entry) refuses under `literals-unavailable`. A partial hand-off
+  can therefore never shrink the set the gate checks.
 
 ~~~json
 {
@@ -429,7 +438,13 @@ the **issue draft**, and the `hold`.
   "verified_literals": [
     {"person": "person-ada", "literals": ["Synthetic Ada", "+1 555 0100"]},
     {"person": "person-bo", "literals": ["Synthetic Bo", "bo@example.com", "synthetic_bo"]}
-  ]
+  ],
+  "people_file": {
+    "repository": "synthetic-owner/synthetic-customers",
+    "path": "people.json",
+    "blob": "4c3f0dc7527e14362dcab83cb9b19e1f44083866",
+    "verified": 2
+  }
 }
 ~~~
 
@@ -449,8 +464,8 @@ one, the reporter's), then `passed`, or `refused` with the refusing `rule`, the
 text.
 
 When either list can't be had (the owner's literals list is missing, empty or
-unreadable, or the bug item's `verified_literals` is absent, empty or covers
-fewer people than the run's `people.json`), the gate does not run: the result
+unreadable, or the bug item's `verified_literals` does not equal what the
+filer rebuilds from the `people_file` it names), the gate does not run: the result
 has `literals: null` and is refused under rule `literals-unavailable`, with no
 field or line. It never passes. Any refusal files nothing and records a
 `privacy-refusal` entry for the owner. A literal of any verified person, not
@@ -640,21 +655,29 @@ an interrupted run finishes on the next one and each effect happens once:
   the filer's identity rule and are read back. `public` says whether this run
   `posted` either, or `found` both already done.
 - **Private.** For each customer item linked to that issue (`rel: "issue"`)
-  that is not yet Done with this release's link as proof, record an
-  **it-shipped** Reply draft in that person's customer file and the
-  waiting-on-you file, and mark the item Done with the release's link as proof.
-  The draft's ledger id is the item's id, `-shipped-`, then the version, so a
-  retry finds it instead of writing a second one. This part does not depend on
-  the issue being open: an issue closed by an earlier run, or by hand, still
-  gets its drafts and Done items.
+  that is not yet Done with this release's link as proof:
+  1. its **it-shipped** Reply draft goes in the waiting-on-you file, the
+     draft's only copy, under exactly the ledger id `<item id>-shipped-<version>`
+     (for example `item-bug-1-shipped-9.5.0`), unless an entry with that id is
+     already there, which is kept as it is;
+  2. once that draft is read back, the item becomes Done with the release's
+     link as proof and gains `{"rel": "release", "link": ...}`.
+
+  A retry finds the draft by that id and never writes a second one, and an item
+  already Done with this release is skipped. This part does not depend on the
+  issue being open: an issue closed by an earlier run, or by hand, still gets
+  its draft and Done item.
 
 The private writes for an issue happen before its public close is reported,
 and each is read back. It posts nothing and writes nothing for an unpublished
 version or a fix the release does not contain. The record reports the
 `version`, `published: true`, the `identity`, each `closed` issue with the
 contained `fix` (its pull request as `<owner>/<repo>#<n>`), its exact
-`comment` and `public`, each it-shipped `draft` (the `person`, the `issue` and
-its pending Reply) and each `done` item.
+`comment` and `public`, each it-shipped `draft` (the `person`, the source
+`item`, the `issue` and its pending Reply under the fixed id) and each `done`
+item. [`fixtures/customer-loop/retry.json`](fixtures/customer-loop/retry.json)
+shows the private files before and after a run that finishes an interrupted
+one.
 
 ~~~json
 {
@@ -674,11 +697,12 @@ its pending Reply) and each `done` item.
   "drafts": [
     {
       "person": "person-ada",
+      "item": "item-bug-1",
       "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
       "ledger": {
         "schema": "openwiz.context-engine.v1",
         "kind": "ledger-item",
-        "id": "item-shipped-1",
+        "id": "item-bug-1-shipped-9.5.0",
         "state": {
           "kind": "Reply",
           "draft": "The fix for the export button shipped in 9.5.0. Update when you can, and thanks again for telling me.",
@@ -723,11 +747,12 @@ its pending Reply) and each `done` item.
   "drafts": [
     {
       "person": "person-ada",
+      "item": "item-bug-1",
       "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
       "ledger": {
         "schema": "openwiz.context-engine.v1",
         "kind": "ledger-item",
-        "id": "item-shipped-1",
+        "id": "item-bug-1-shipped-9.5.0",
         "state": {
           "kind": "Reply",
           "draft": "The fix for the export button shipped in 9.5.0. Update when you can, and thanks again for telling me.",

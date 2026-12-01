@@ -407,7 +407,7 @@
     },
     "bug-item": {
       "type": "object",
-      "required": ["schema", "kind", "item", "person", "project", "asked", "security", "draft", "hold", "verified_literals"],
+      "required": ["schema", "kind", "item", "person", "project", "asked", "security", "draft", "hold", "verified_literals", "people_file"],
       "properties": {
         "schema": {"const": "openwiz.customer-loop.v1"},
         "kind": {"const": "bug-item"},
@@ -423,6 +423,17 @@
           "properties": {
             "first": {"type": "boolean"},
             "owner_yes": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
+          },
+          "additionalProperties": false
+        },
+        "people_file": {
+          "type": "object",
+          "required": ["repository", "path", "blob", "verified"],
+          "properties": {
+            "repository": {"$ref": "#/$defs/repository"},
+            "path": {"const": "people.json"},
+            "blob": {"type": "string", "pattern": "^[0-9a-f]{40}$(?![\\s\\S])"},
+            "verified": {"$ref": "#/$defs/count", "minimum": 1}
           },
           "additionalProperties": false
         },
@@ -560,11 +571,17 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["person", "issue", "ledger"],
+            "required": ["person", "item", "issue", "ledger"],
             "properties": {
               "person": {"$ref": "#/$defs/slug"},
+              "item": {"$ref": "#/$defs/id"},
               "issue": {"$ref": "#/$defs/issue-link"},
-              "ledger": {"$ref": "#/$defs/pending-reply-ledger"}
+              "ledger": {
+                "allOf": [
+                  {"$ref": "#/$defs/pending-reply-ledger"},
+                  {"properties": {"id": {"type": "string", "pattern": "-shipped-(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$(?![\\s\\S])"}}}
+                ]
+              }
             },
             "additionalProperties": false
           },
