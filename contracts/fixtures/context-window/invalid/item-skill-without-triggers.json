@@ -26,100 +26,16 @@
     {
       "agent": "claude-code",
       "status": "installed",
-      "config_folder": "default",
+      "config_folder": "moved",
       "items": [
         {
           "kind": "skill",
-          "name": "pdf-tools",
+          "name": "notes-helper",
           "origin": "user",
           "loads": "launch",
           "tokens": {
             "state": "estimate",
-            "value": 11
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "quiet-helper",
-          "origin": "user",
-          "loads": "on-demand",
-          "tokens": {
-            "state": "estimate",
-            "value": 39
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "release-notes",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 15
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "rust-review",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 16
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "deploy-staging",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 16
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "diagrams:flowchart",
-          "origin": "plugin",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 14
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "grill",
-          "origin": "openwiz",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 19
-          },
-          "triggers": {
-            "state": "count",
-            "value": 2
+            "value": 13
           }
         },
         {
@@ -129,167 +45,18 @@
           "loads": "launch",
           "tokens": {
             "state": "estimate",
-            "value": 25
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "rules/python-only.md",
-          "origin": "user",
-          "loads": "on-demand",
-          "tokens": {
-            "state": "estimate",
-            "value": 25
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "rules/style.md",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 16
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": ".claude/rules/testing.md",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 14
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "CLAUDE.local.md",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 17
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "CLAUDE.md",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 19
-          }
-        },
-        {
-          "kind": "tool-server",
-          "name": "synthetic-docs",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "unknown",
-            "reason": "not-started"
+            "value": 22
           }
         }
       ],
       "totals": {
-        "known_tokens": 182,
-        "unknown_items": 1
+        "known_tokens": 35,
+        "unknown_items": 0
       }
     },
     {
       "agent": "codex",
-      "status": "installed",
-      "config_folder": "default",
-      "items": [
-        {
-          "kind": "skill",
-          "name": "sql-format",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 11
-          },
-          "triggers": {
-            "state": "count",
-            "value": 0
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "lint-fix",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 11
-          },
-          "triggers": {
-            "state": "count",
-            "value": 1
-          }
-        },
-        {
-          "kind": "skill",
-          "name": "grill",
-          "origin": "openwiz",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 19
-          },
-          "triggers": {
-            "state": "count",
-            "value": 1
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "AGENTS.md",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 15
-          }
-        },
-        {
-          "kind": "instruction-file",
-          "name": "AGENTS.md",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "estimate",
-            "value": 18
-          }
-        },
-        {
-          "kind": "tool-server",
-          "name": "synthetic-tracker",
-          "origin": "user",
-          "loads": "launch",
-          "tokens": {
-            "state": "unknown",
-            "reason": "not-started"
-          }
-        },
-        {
-          "kind": "tool-server",
-          "name": "synthetic-search",
-          "origin": "project",
-          "loads": "launch",
-          "tokens": {
-            "state": "unknown",
-            "reason": "not-started"
-          }
-        }
-      ],
-      "totals": {
-        "known_tokens": 74,
-        "unknown_items": 2
-      }
+      "status": "not-installed"
     }
   ],
   "recommendations": [
@@ -323,20 +90,6 @@
       "apply": {
         "state": "cant-apply",
         "reason": "Claude Code can turn a plugin's skill off only with its whole plugin, which OpenWiz never offers."
-      }
-    },
-    {
-      "id": "ctx-232600f76dee7d62",
-      "agent": "codex",
-      "action": "turn-off-for-project",
-      "skills": [
-        "sql-format"
-      ],
-      "tokens_saved": 11,
-      "reason": "This skill hasn't triggered in this project in 14 days and doesn't name its languages, frameworks or file types.",
-      "apply": {
-        "state": "cant-apply",
-        "reason": "Codex reads its per-skill switch only from the user's own configuration, never a project's, so OpenWiz can't turn a skill off for one project."
       }
     }
   ]
