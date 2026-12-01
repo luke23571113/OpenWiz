@@ -10,7 +10,8 @@ FIXTURES = 'contracts/fixtures/feedback-loop'
 ISSUE_KEYS = {'number', 'author', 'pull_request', 'title', 'body', 'labels', 'milestone', 'comments'}
 COVERAGE = ('report', 'not a report', 'facts', 'facts refused', 'report link', 'forged link', 'to a fleet', 'held',
             'landed', 'second merge', 'closes no report', 'from a user', 'from a user forged',
-            'from a user to a fleet', 'from a user held', 'released', 'release posts nothing')
+            'from a user to a fleet', 'from a user held', 'released', 'release posts nothing',
+            'missed the cut', 'follow up after close')
 
 
 def strict(text):
@@ -303,13 +304,15 @@ def check_landed(case, c):
 def check_released(case, c):
     inp, exp = case['input'], case['expect']
     shape(inp, {'release', 'pull_requests', 'issues', 'open', 'record_authors'}, 'a released input')
-    shape(inp['release'], {'version', 'published'}, 'a release')
-    shape(exp, {'comments', 'closes'}, 'a released expectation')
-    version, authors, rule = inp['release']['version'], inp['record_authors'], c['from_a_user']
-    if not isinstance(inp['release']['published'], bool) or not re.fullmatch(c['version'], version):
-        raise ValueError('a release has a version and published true or false')
+    shape(inp['release'], {'version', 'published', 'contains'}, 'a release')
+    shape(exp, {'comments', 'closes', 'follow_up'}, 'a released expectation')
+    release, authors, rule = inp['release'], inp['record_authors'], c['from_a_user']
+    version = release['version']
+    if not isinstance(release['published'], bool) or not re.fullmatch(c['version'], version) \
+            or not isinstance(release['contains'], list):
+        raise ValueError('a release has a version, published true or false, and the pull requests it contains')
     fixed = rule['fixed'].format(version=version)
-    problems, comments, closes = [], [], []
+    problems, comments, closes, follow_up, missed = [], [], [], [], False
     for pr in inp['pull_requests']:
         shape(pr, {'repository', 'number', 'merged', 'closes'}, 'a pull request')
         for line in pr['closes']:
@@ -317,26 +320,31 @@ def check_released(case, c):
                 n = m.group(1)
                 if n in inp['issues'] and from_a_user(issue(inp['issues'][n]), c, authors):
                     problems.append(f'a pull request closes from-a-user report #{n} before its release')
-        if not inp['release']['published'] or pr['merged'] is not True \
-                or not re.fullmatch(c['pull_request'], f"{pr['repository']}#{pr['number']}"):
+        full = f"{pr['repository']}#{pr['number']}"
+        if not release['published'] or pr['merged'] is not True or not re.fullmatch(c['pull_request'], full):
             continue
         for b in closed(pr, c):
             brief = issue(inp['issues'][str(b)])
             n = report_link(brief, c, authors)
-            if n is None or brief['milestone'] != version or n in closes:
+            if n is None or brief['milestone'] != version or n in follow_up \
+                    or not from_a_user(issue(inp['issues'][str(n)]), c, authors):
                 continue
-            report = issue(inp['issues'][str(n)])
-            if not from_a_user(report, c, authors) or n not in inp['open']:
+            if full not in release['contains']:
+                missed = True
                 continue
-            if not any(x['author'] in authors and x['body'] == fixed for x in report['comments']):
+            follow_up.append(n)
+            if not any(x['author'] in authors and x['body'] == fixed for x in issue(inp['issues'][str(n)])['comments']):
                 comments.append([n, fixed])
-            closes.append(n)
-    if comments != exp['comments']:
-        problems.append(f'comments must be {comments}, the case expects {exp["comments"]}')
-    if closes != exp['closes']:
-        problems.append(f'closes must be {closes}, the case expects {exp["closes"]}')
-    tags = ['released'] if comments else ['release posts nothing'] if not closes else []
-    return problems, tags
+            if n in inp['open']:
+                closes.append(n)
+    for name, found in (('comments', comments), ('closes', closes), ('follow_up', follow_up)):
+        if found != exp[name]:
+            problems.append(f'{name} must be {found}, the case expects {exp[name]}')
+    if comments:
+        return problems, ['released']
+    if closes:
+        return problems, []
+    return problems, ['follow up after close' if follow_up else 'missed the cut' if missed else 'release posts nothing']
 
 
 KINDS = {'report': check_report, 'facts': check_facts, 'link': check_link, 'triage': check_triage, 'landed': check_landed,

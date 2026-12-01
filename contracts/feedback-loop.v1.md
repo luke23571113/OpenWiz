@@ -192,23 +192,34 @@ close it:
   brief and copies the non-closing line for the report, never a closing line
   for it. GitHub's closing keywords never reach the report this way.
 - The landed comment still applies when the fix merges, as below.
-- **At the release:** when a version is published on the destination, for each
-  open from-a-user report that a merged pull request's brief links to, where
-  that brief's milestone is the version, the release closer posts exactly this
-  comment, as one line with no trailing newline, and closes the report, by the
-  same identity that files (the OpenWiz App when its token mints, the owner's
-  login otherwise), reading each back:
+- **At the release:** when a version is published on the destination, a
+  from-a-user report is **fixed in that version** when a merged pull request's
+  brief links to it, that brief's milestone is the version, **and** the
+  published release contains that pull request's merge. Containment is read
+  from the release, never from the milestone or the merged flag: the merge
+  commit is an ancestor of the release's tag commit (for a pull request in
+  another `openwizdev` repository, of the commit of that repository the
+  release pins). A fix merged after the release was cut is not in it.
+- For each report fixed in the version, the release closer reconciles two
+  things independently, by the same identity that files (the OpenWiz App when
+  its token mints, the owner's login otherwise), reading each back:
+  - when no record author's comment on the report already says exactly this,
+    it posts the comment, as one line with no trailing newline; when the report
+    is still open, it closes it:
 
-  ```text
-  Fixed in <version>.
-  ```
+    ```text
+    Fixed in <version>.
+    ```
 
-  It is posted once per report and version: when a record author's comment on
-  the report already says exactly that, it posts nothing and only closes the
-  report if it is still open. It posts nothing for an unpublished version, for a
-  fix whose brief is in another version, or for a report that is not a
-  from-a-user report. A lost response is uncertain and is reconciled on the
-  report, never retried blind.
+  - the customer loop's private follow-up for the people waiting on it (see the
+    [customer loop contract](customer-loop.v1.md)'s release closing). This is
+    due for every report fixed in the version, open or already closed, so a run
+    that closed the report and then stopped finishes on the next run.
+
+  Each happens once per report and version. Nothing is posted, closed or
+  followed up for an unpublished version, a fix the release does not contain,
+  or a report that is not a from-a-user report. A lost response is uncertain
+  and is reconciled on the report, never retried blind.
 
 ## The report link
 
@@ -261,8 +272,9 @@ link and a forged one, a landed comment, a second merge and a merge that closes
 no report, each posting nothing. Revision 3 adds a from-a-user report and the
 same label on someone else's issue, both triage outcomes for a from-a-user
 report (its brief carrying the non-closing line), a release that closes a fixed
-from-a-user report with `Fixed in <version>.`, and an unpublished version that
-posts nothing. Its
+from-a-user report with `Fixed in <version>.`, an unpublished version that
+posts nothing, a fix that missed the release cut, and a report an earlier run
+already closed whose private follow-up is still due. Its
 `check.py` checks every case and the template against the block below, which is
 this contract's machine-readable form (including the single machine-readable
 form of the facts line rules); `test_check.py` proves the check refuses

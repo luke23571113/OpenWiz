@@ -15,7 +15,9 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
   schema refuses the result. A row with no `value` removes the field; a `join`
   row sets the field to its fragments joined in memory, so no secret shape rests
   on disk. Paths are arrays of property names or zero-based array indices.
-- `red-run.txt` is the failing run before the schema and fixtures existed.
+- `red-run.txt` is the failing run before the schema and fixtures existed;
+  `red-run-review.txt` the failing run before the review fixes (verified
+  literals, the unavailable gate, release evidence and the retry record).
 
 | Case | Valid record | Rule |
 | --- | --- | --- |

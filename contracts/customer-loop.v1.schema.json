@@ -170,12 +170,20 @@
       "type": "object",
       "required": ["rule", "field", "line"],
       "properties": {
-        "rule": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,39}$(?![\\s\\S])"},
+        "rule": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,39}$(?![\\s\\S])", "not": {"const": "literals-unavailable"}},
         "field": {"enum": ["title", "body"]},
         "line": {"type": "integer", "minimum": 1, "maximum": 10000}
       },
       "additionalProperties": false
     },
+    "unavailable-refusal": {
+      "type": "object",
+      "required": ["rule"],
+      "properties": {"rule": {"const": "literals-unavailable"}},
+      "additionalProperties": false
+    },
+    "any-refusal": {"oneOf": [{"$ref": "#/$defs/gate-refusal"}, {"$ref": "#/$defs/unavailable-refusal"}]},
+    "pull-request": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}#[1-9][0-9]*$(?![\\s\\S])"},
     "issue-draft": {
       "type": "object",
       "required": ["title", "body", "labels"],
@@ -213,7 +221,7 @@
         "about": {"const": "privacy-refusal"},
         "person": {"$ref": "#/$defs/slug"},
         "item": {"$ref": "#/$defs/id"},
-        "gate": {"$ref": "#/$defs/gate-refusal"},
+        "gate": {"$ref": "#/$defs/any-refusal"},
         "ledger": {"$ref": "#/$defs/decide-ledger"}
       },
       "additionalProperties": false
@@ -301,7 +309,7 @@
       "properties": {
         "schema": true, "kind": true, "item": true, "identity": true,
         "outcome": {"const": "refused"},
-        "gate": {"$ref": "#/$defs/gate-refusal"}
+        "gate": {"$ref": "#/$defs/any-refusal"}
       },
       "additionalProperties": false
     },
@@ -399,7 +407,7 @@
     },
     "bug-item": {
       "type": "object",
-      "required": ["schema", "kind", "item", "person", "project", "asked", "security", "draft", "hold"],
+      "required": ["schema", "kind", "item", "person", "project", "asked", "security", "draft", "hold", "verified_literals"],
       "properties": {
         "schema": {"const": "openwiz.customer-loop.v1"},
         "kind": {"const": "bug-item"},
@@ -417,41 +425,76 @@
             "owner_yes": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
           },
           "additionalProperties": false
+        },
+        "verified_literals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["person", "literals"],
+            "properties": {
+              "person": {"$ref": "#/$defs/slug"},
+              "literals": {"type": "array", "items": {"$ref": "#/$defs/line"}, "minItems": 1, "uniqueItems": true}
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "uniqueItems": true
         }
       },
       "additionalProperties": false
     },
     "privacy-gate": {
-      "type": "object",
-      "required": ["schema", "kind", "item", "literals", "result"],
-      "properties": {
-        "schema": {"const": "openwiz.customer-loop.v1"},
-        "kind": {"const": "privacy-gate"},
-        "item": {"$ref": "#/$defs/id"},
-        "literals": {
+      "oneOf": [
+        {
           "type": "object",
-          "required": ["owner_list", "people"],
-          "properties": {"owner_list": {"const": true}, "people": {"$ref": "#/$defs/count"}},
-          "additionalProperties": false
-        },
-        "result": {
-          "oneOf": [
-            {
+          "required": ["schema", "kind", "item", "literals", "result"],
+          "properties": {
+            "schema": {"const": "openwiz.customer-loop.v1"},
+            "kind": {"const": "privacy-gate"},
+            "item": {"$ref": "#/$defs/id"},
+            "literals": {
               "type": "object",
-              "required": ["outcome"],
-              "properties": {"outcome": {"const": "passed"}},
+              "required": ["owner_list", "people"],
+              "properties": {"owner_list": {"const": true}, "people": {"$ref": "#/$defs/count", "minimum": 1}},
               "additionalProperties": false
             },
-            {
+            "result": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["outcome"],
+                  "properties": {"outcome": {"const": "passed"}},
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["outcome", "refusal"],
+                  "properties": {"outcome": {"const": "refused"}, "refusal": {"$ref": "#/$defs/gate-refusal"}},
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["schema", "kind", "item", "literals", "result"],
+          "properties": {
+            "schema": {"const": "openwiz.customer-loop.v1"},
+            "kind": {"const": "privacy-gate"},
+            "item": {"$ref": "#/$defs/id"},
+            "literals": {"type": "null"},
+            "result": {
               "type": "object",
               "required": ["outcome", "refusal"],
-              "properties": {"outcome": {"const": "refused"}, "refusal": {"$ref": "#/$defs/gate-refusal"}},
+              "properties": {"outcome": {"const": "refused"}, "refusal": {"$ref": "#/$defs/unavailable-refusal"}},
               "additionalProperties": false
             }
-          ]
+          },
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "security-route": {
       "type": "object",
@@ -502,9 +545,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["issue", "comment"],
+            "required": ["issue", "fix", "comment", "public"],
             "properties": {
               "issue": {"$ref": "#/$defs/issue-link"},
+              "fix": {"$ref": "#/$defs/pull-request"},
+              "public": {"enum": ["posted", "found"]},
               "comment": {"type": "string", "pattern": "^Fixed in (0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.$(?![\\s\\S])"}
             },
             "additionalProperties": false

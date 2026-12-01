@@ -401,6 +401,15 @@ the **issue draft**, and the `hold`.
   turned on. `hold.owner_yes` is `null`, or the digest of the UTF-8 bytes of the
   draft's title, one line feed, then its body, recorded when the owner said yes
   to that exact text.
+- `verified_literals` hands the filer, in memory, every verified person's
+  identifying literals: one entry per person in `people.json`'s `verified`
+  list (not only the reporter), each with that person's `name` and every
+  identity `handle` (numbers, emails, handles). The pass builds it from the
+  `people.json` it has just read back from the private target, in the same run;
+  the filer never reads the private repository itself and never writes the list
+  anywhere. A bug item without it, with an empty list, or with a person with no
+  literal is refused by the schema, so the filer has no way to treat a missing
+  list as empty.
 
 ~~~json
 {
@@ -416,7 +425,11 @@ the **issue draft**, and the `hold`.
     "body": "What goes wrong: pressing Export on the settings page does nothing; no file is made and no error shows.\n\nWhat was expected: a file is saved, or an error says why not.\n\nHow to see it: open the settings page and press Export.",
     "labels": ["from-a-user"]
   },
-  "hold": {"first": true, "owner_yes": null}
+  "hold": {"first": true, "owner_yes": null},
+  "verified_literals": [
+    {"person": "person-ada", "literals": ["Synthetic Ada", "+1 555 0100"]},
+    {"person": "person-bo", "literals": ["Synthetic Bo", "bo@example.com", "synthetic_bo"]}
+  ]
 }
 ~~~
 
@@ -430,11 +443,18 @@ sentence of `asked` is copied (rule `copied-sentence`). Literals added for a
 run are refused under rule `person-literal`.
 
 The **privacy gate result** says the owner's list was used (`owner_list` is
-always `true`; a missing or unreadable list refuses) and how many verified
-people's literals were added, then `passed`, or `refused` with the refusing
-`rule`, the `field` (`title` or `body`) and the 1-based `line`. It never holds
-the matched text. A refusal files nothing and records a `privacy-refusal`
-entry for the owner.
+always `true`) and how many verified people's literals were added (at least
+one, the reporter's), then `passed`, or `refused` with the refusing `rule`, the
+`field` (`title` or `body`) and the 1-based `line`. It never holds the matched
+text.
+
+When either list can't be had (the owner's literals list is missing, empty or
+unreadable, or the bug item's `verified_literals` is absent, empty or covers
+fewer people than the run's `people.json`), the gate does not run: the result
+has `literals: null` and is refused under rule `literals-unavailable`, with no
+field or line. It never passes. Any refusal files nothing and records a
+`privacy-refusal` entry for the owner. A literal of any verified person, not
+only the reporter, in the title or body refuses under `person-literal`.
 
 ~~~json
 {
@@ -453,6 +473,16 @@ entry for the owner.
   "item": "item-bug-2",
   "literals": {"owner_list": true, "people": 2},
   "result": {"outcome": "refused", "refusal": {"rule": "person-literal", "field": "body", "line": 3}}
+}
+~~~
+
+~~~json
+{
+  "schema": "openwiz.customer-loop.v1",
+  "kind": "privacy-gate",
+  "item": "item-bug-6",
+  "literals": null,
+  "result": {"outcome": "refused", "refusal": {"rule": "literals-unavailable"}}
 }
 ~~~
 
@@ -498,8 +528,8 @@ The filer prints one **filing result** per bug item: the ledger `item`, the
   `issue` is its link and nothing was filed.
 - `held`: the first issue waits for the owner's yes; `decide` is the ledger id
   of its `first-issue` entry. Nothing was filed.
-- `refused`: the privacy gate refused; `gate` is its rule, field and line.
-  Nothing was filed.
+- `refused`: the privacy gate refused; `gate` is its rule, field and line, or
+  only the rule `literals-unavailable`. Nothing was filed.
 - `uncertain`: a create (`route` `issue`, `advisory` or `label`) sent no
   readable answer. It is reconciled by reading the project (`reconcile:
   "read"`), never sent again blind.
@@ -593,21 +623,38 @@ words; nothing identifies them".
 ## The release closing
 
 When a version is published, the release closer reads it back as published on
-the project, then, for each open `from-a-user` issue whose fix merged into that
-version (by the feedback loop's report link from its brief and that brief's
-verified merge in the version's milestone):
+the project and finds the issues it fixed: each `from-a-user` issue whose
+brief (by the feedback loop's report link) was closed by a merged pull request
+in that version's milestone, **and** whose merge the published release
+contains. Containment is read from the release itself, never from a milestone
+or a merged flag: the pull request's merge commit is an ancestor of the
+release's tag commit (for a pull request in another `openwizdev` repository,
+of the commit of that repository the release pins). A fix merged after the
+release was cut is not in it, so its issue is not fixed by that version.
 
-- posts exactly `Fixed in <version>.` on it, once, and closes it, as the
-  filer's identity rule chooses, reading each back; an issue that already has
-  that comment from a record author gets no second one;
-- records an **it-shipped** Reply draft for each person waiting on it, in
-  their customer file and the waiting-on-you file;
-- marks each such person's item Done, with the release's link as proof.
+For each fixed issue, two parts are reconciled independently on every run, so
+an interrupted run finishes on the next one and each effect happens once:
 
-It posts nothing for an unpublished version or a fix that is not in it. The
-record reports the `version`, `published: true`, the `identity`, each `closed`
-issue with its exact comment, each it-shipped `draft` (the `person`, the
-`issue` and its pending Reply) and each `done` item.
+- **Public.** If no record author's comment on the issue already says exactly
+  `Fixed in <version>.`, post it; if the issue is still open, close it. Both use
+  the filer's identity rule and are read back. `public` says whether this run
+  `posted` either, or `found` both already done.
+- **Private.** For each customer item linked to that issue (`rel: "issue"`)
+  that is not yet Done with this release's link as proof, record an
+  **it-shipped** Reply draft in that person's customer file and the
+  waiting-on-you file, and mark the item Done with the release's link as proof.
+  The draft's ledger id is the item's id, `-shipped-`, then the version, so a
+  retry finds it instead of writing a second one. This part does not depend on
+  the issue being open: an issue closed by an earlier run, or by hand, still
+  gets its drafts and Done items.
+
+The private writes for an issue happen before its public close is reported,
+and each is read back. It posts nothing and writes nothing for an unpublished
+version or a fix the release does not contain. The record reports the
+`version`, `published: true`, the `identity`, each `closed` issue with the
+contained `fix` (its pull request as `<owner>/<repo>#<n>`), its exact
+`comment` and `public`, each it-shipped `draft` (the `person`, the `issue` and
+its pending Reply) and each `done` item.
 
 ~~~json
 {
@@ -619,7 +666,58 @@ issue with its exact comment, each it-shipped `draft` (the `person`, the
   "closed": [
     {
       "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
-      "comment": "Fixed in 9.5.0."
+      "fix": "synthetic-owner/synthetic-product#9301",
+      "comment": "Fixed in 9.5.0.",
+      "public": "posted"
+    }
+  ],
+  "drafts": [
+    {
+      "person": "person-ada",
+      "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
+      "ledger": {
+        "schema": "openwiz.context-engine.v1",
+        "kind": "ledger-item",
+        "id": "item-shipped-1",
+        "state": {
+          "kind": "Reply",
+          "draft": "The fix for the export button shipped in 9.5.0. Update when you can, and thanks again for telling me.",
+          "approval": "pending",
+          "sent_by_engine": false
+        }
+      }
+    }
+  ],
+  "done": [
+    {
+      "person": "person-ada",
+      "ledger": {
+        "schema": "openwiz.context-engine.v1",
+        "kind": "ledger-item",
+        "id": "item-bug-1",
+        "state": {
+          "kind": "Done",
+          "proof": {"link": "https://github.com/synthetic-owner/synthetic-product/releases/tag/v9.5.0"}
+        }
+      }
+    }
+  ]
+}
+~~~
+
+~~~json
+{
+  "schema": "openwiz.customer-loop.v1",
+  "kind": "release-closing",
+  "version": "9.5.0",
+  "published": true,
+  "identity": {"as": "owner", "login": "synthetic-owner"},
+  "closed": [
+    {
+      "issue": "https://github.com/synthetic-owner/synthetic-product/issues/9110",
+      "fix": "synthetic-owner/synthetic-product#9301",
+      "comment": "Fixed in 9.5.0.",
+      "public": "found"
     }
   ],
   "drafts": [
