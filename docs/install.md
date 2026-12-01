@@ -8,7 +8,7 @@ That phrase is the whole install instruction. The agent follows [Install OpenWiz
 
 Using Grok Bot? See [Grok Bot + OpenWiz](grok-bot.md).
 
-**Status:** this is the install for OpenWiz 0.1.1 ("OpenWiz 0.02"), which is coming and not released yet; the current release is OpenWiz 0.1.0. CloudRoom is optional: setup is done when GitHub's sign-in is verified, and CloudRoom's sign-in too only if you pick CloudRoom. Installing today? Follow [OpenWiz 0.1.0](#openwiz-010) at the end.
+**Status:** this is the install for OpenWiz 0.1.1 ("OpenWiz 0.02"), the current release, published 2026-12-01. CloudRoom is optional: setup is done when GitHub's sign-in is verified, and CloudRoom's sign-in too only if you pick CloudRoom. Installing the previous release, OpenWiz 0.1.0? Follow [OpenWiz 0.1.0](#openwiz-010) at the end.
 
 ## Platforms
 
@@ -50,7 +50,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
    python3 -I "$openwiz"/tools/install/install install --assets <that folder> --target <target> --root <root>
    ```
 
-   `install` prints `"activated": true`, the version, and the `build` and `state_root` folders, written below as `<build>` and `<state>`. `download --version "$tag"` reads `https://github.com/openwizdev/OpenWiz/releases/download/$tag/` (`v0.1.1` once 0.1.1 is out); if it refuses with "could not be completed safely", check the [releases page](https://github.com/openwizdev/OpenWiz/releases). The same three files will be under `https://github.com/openwizdev/OpenWiz/releases/download/v0.1.1/` once 0.1.1 is out: `openwiz-<target>.sha256`, `openwiz-<target>.manifest.json` and `openwiz-0.1.1-<target>.tar.gz`. Put them in a new private folder (mode 700, files 600), verify `openwiz-<target>.manifest.json` names `"version": "0.1.1"` before activation, and run `install install --assets` on it; it checks every hash the same way.
+   `install` prints `"activated": true`, the version, and the `build` and `state_root` folders, written below as `<build>` and `<state>`. `download --version "$tag"` reads `https://github.com/openwizdev/OpenWiz/releases/download/$tag/` (`v0.1.1`); if it refuses with "could not be completed safely", check the [releases page](https://github.com/openwizdev/OpenWiz/releases). The same three files are under `https://github.com/openwizdev/OpenWiz/releases/download/v0.1.1/`: `openwiz-<target>.sha256`, `openwiz-<target>.manifest.json` and `openwiz-0.1.1-<target>.tar.gz`. Put them in a new private folder (mode 700, files 600), verify `openwiz-<target>.manifest.json` names `"version": "0.1.1"` before activation, and run `install install --assets` on it; it checks every hash the same way.
 
    Then it proves the build: `<root>/current/openwiz --build-identity` prints the version (`0.1.1`) and the source commit. The `openwiz` program lives there, not on your `PATH`: typing `openwiz` alone says "command not found".
 
@@ -154,7 +154,7 @@ When the skill URL cannot be read directly, recover it by commit first and follo
    python3 -I "$openwiz"/tools/install/install preflight
    ```
 
-3. **Verified download and install:** 0.1.0's `install download` has no `--version` and reads GitHub's Latest release (which stops being 0.1.0 once 0.1.1 is released). Select 0.1.0 explicitly from `https://github.com/openwizdev/OpenWiz/releases/download/v0.1.0/` into a new private folder (mode 700, files 600), verify the manifest names `"version": "0.1.0"` before activation, then run `install install --assets` and prove `--build-identity`:
+3. **Verified download and install:** 0.1.0's `install download` has no `--version` and reads GitHub's Latest release (which is no longer 0.1.0: it is 0.1.1 or later). Select 0.1.0 explicitly from `https://github.com/openwizdev/OpenWiz/releases/download/v0.1.0/` into a new private folder (mode 700, files 600), verify the manifest names `"version": "0.1.0"` before activation, then run `install install --assets` and prove `--build-identity`:
 
    ```sh no-run: needs release downloads and a selected install target
    assets=$(mktemp -d)
