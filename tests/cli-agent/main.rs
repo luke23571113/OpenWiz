@@ -21,6 +21,7 @@ mod schema;
 #[path = "../support/place.rs"]
 mod place;
 
+mod context;
 mod fake_loops;
 mod github_token;
 mod init;
@@ -154,6 +155,9 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
             "init.apply",
             "--repository --state-dir --json --yes --operation",
         ),
+        ("context", "--json"),
+        ("context.apply", "--yes --json"),
+        ("context.undo", "--json"),
     ];
     let commands = catalogue["commands"].as_array().unwrap();
     assert_eq!(commands.len(), matrix.len());
@@ -249,6 +253,7 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
                 // package-proof stage after CI provisions Python.
                 "init" => {}
                 "github" => drop(openwiz_cli::github_token::parse(&args[1..]).unwrap()),
+                "context" => drop(openwiz_cli::context::parse(&args[1..]).unwrap()),
                 other => panic!("unexpected shipped command {other}"),
             }
         }
@@ -392,6 +397,34 @@ fn cp1_advertised_flags_are_accepted_by_the_shipped_public_parsers() {
                 continue;
             }
             "init" | "init.apply" => continue,
+            "context" | "context.apply" | "context.undo" => {
+                let mut base: Vec<String> = command["argv"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .skip(1)
+                    .map(|a| a.as_str().unwrap().to_owned())
+                    .collect();
+                if base.len() == 1 {
+                    base.push(format!(
+                        "{}-0123456789abcdef",
+                        if name == "context.undo" {
+                            "undo"
+                        } else {
+                            "ctx"
+                        }
+                    ));
+                }
+                for flag in command["flags"].as_array().unwrap() {
+                    let mut args = base.clone();
+                    args.push(flag.as_str().unwrap().to_owned());
+                    assert!(
+                        openwiz_cli::context::parse(&args).is_ok(),
+                        "advertised flag rejected: {args:?}"
+                    );
+                }
+                continue;
+            }
             "github.token" => {
                 for flag in command["flags"].as_array().unwrap() {
                     let mut args = vec!["token", "--repository", "synthetic-owner/work"];
@@ -572,7 +605,10 @@ fn cp1_catalogue_is_discoverable_without_sources_or_state() {
             "loop.apply",
             "github.token",
             "init",
-            "init.apply"
+            "init.apply",
+            "context",
+            "context.apply",
+            "context.undo"
         ]
     );
     assert!(
