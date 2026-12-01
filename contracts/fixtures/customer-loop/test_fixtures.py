@@ -135,7 +135,9 @@ class Fixtures(unittest.TestCase):
                 parent = record
                 for key in case['at'][:-1]:
                     parent = parent[key]
-                if 'value' in case:
+                if 'join' in case:  # a secret shape kept split on disk, joined in memory only
+                    parent[case['at'][-1]] = ''.join(case['join'])
+                elif 'value' in case:
                     parent[case['at'][-1]] = case['value']
                 else:
                     del parent[case['at'][-1]]
@@ -145,19 +147,21 @@ class Fixtures(unittest.TestCase):
 
     def test_no_fixture_or_example_holds_a_real_identifier(self):
         # comment-ok: catches: a real-looking email, number, link, handle or token landing in a public fixture.
-        texts = [CONTRACT.read_text(encoding='utf-8')]
+        texts = [CONTRACT.read_text(encoding='utf-8'), self.readme]
         for path in sorted(HERE.glob('*.json')):
             texts += list(strings(strict(path.read_text(encoding='utf-8'))))
-        for text in texts:
-            for email in re.findall(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', text):
-                self.assertRegex(email, r'@example\.(com|invalid)$')
-            for number in re.findall(r'\+?\d[\d ().-]{6,}\d', text):
-                if not re.fullmatch(r'[\d.]+|\d{4}-\d\d-\d\d.*', number):
-                    self.assertRegex(number, r'555[ .-]?01\d\d$', f'not a reserved fictional number: {number}')
-            for link in re.findall(r'https?://[^\s"`)<>]+', text):
-                self.assertRegex(link, r'^https://(github\.com/(synthetic-[\w-]+|openwizdev)/|[\w.-]+\.example\.invalid/'
-                                       r'|openwiz\.dev/contracts/)')
-            self.assertNotRegex(text, r'\b(gh[pousr]_|github_pat_|xox[baprs]-|[rs]k_(live|test)_)')
+        self.assertEqual([x for text in texts for x in real_looking(text)], [])
+        planted = ['@'.join(('ada', 'mail.test')), '+1 999 000 1234', 'https://github.com/realperson/app/issues/1', 'rk_' + 'live_x']
+        self.assertEqual([len(real_looking(x)) for x in planted], [1, 1, 1, 1])
+
+
+def real_looking(text):
+    found = [e for e in re.findall(r'[\w.+-]+@[\w-]+(?:\.[\w-]+)+', text) if not re.search(r'@example\.(com|invalid)$', e)]
+    found += [n for n in re.findall(r'\+?\d[\d .-]{6,}\d', text)
+              if not re.fullmatch(r'[\d.]+|\d{4}-\d\d-\d\d.*', n) and not re.search(r'555[ .-]?01\d\d$', n)]
+    found += [u for u in re.findall(r'https?://[^\s"`)<>]+', text) if not re.match(
+        r'https://(github\.com/(synthetic-[\w-]+|openwizdev)/|[\w.-]+\.example\.invalid/|openwiz\.dev/contracts/)', u)]
+    return found + re.findall(r'\b(?:gh[pousr]_|github_pat_|xox[baprs]-|[rs]k_(?:live|test)_)', text)
 
 
 def ledgers(value):
