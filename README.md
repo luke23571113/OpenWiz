@@ -17,7 +17,7 @@ openwiz --help
 
 If OpenWiz is useful to you, starring this repository helps other developers find it.
 
-**Status:** OpenWiz 0.1.1 ("OpenWiz 0.02") is the current release, published 2026-12-01: the [release](https://github.com/openwizdev/OpenWiz/releases/tag/v0.1.1) installs on macOS (Apple silicon or Intel) and on Linux on x86_64 or ARM64 (aarch64) with glibc 2.34 or later, with no CloudRoom. CloudRoom offers no Intel Mac build and no ARM64 Linux build today, so on an Intel Mac or ARM64 Linux your agents run on this computer or on boat.dev. The previous release is OpenWiz 0.1.0 ("OpenWiz 0.01"). OpenWiz builds itself, in public, in this repo.
+**Status:** OpenWiz 0.1.1 ("OpenWiz 0.02") is the current release, published 2026-12-01: the [release](https://github.com/openwizdev/OpenWiz/releases/tag/v0.1.1) installs on macOS (Apple silicon or Intel) and on Linux on x86_64 or ARM64 (aarch64) with glibc 2.34 or later, with no CloudRoom. CloudRoom offers no Intel Mac build and no ARM64 Linux build today, so on an Intel Mac or ARM64 Linux your agents run on this computer or on boat.dev. On ARM64 Linux, install from the [0.1.1 install guide](https://github.com/openwizdev/OpenWiz/blob/v0.1.1/docs/install.md#what-the-agent-does) for now, because the install skill your agent follows still turns ARM Linux away. The previous release is OpenWiz 0.1.0 ("OpenWiz 0.01"). OpenWiz builds itself, in public, in this repo.
 
 ## Quick start
 
