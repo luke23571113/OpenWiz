@@ -230,7 +230,8 @@ fn private_to(stat: &Stat, kind: FileType, uid: u32) -> Result<(), &'static str>
 
 impl BoundDir {
     fn open(path: &Path) -> io::Result<Self> {
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW;
+        let flags = flags | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let dir = File::from(rustix::fs::openat(CWD, path, flags, Mode::empty())?);
         let probe = format!(
             ".owner.{}.{}",
@@ -262,7 +263,7 @@ impl BoundDir {
     }
 
     fn open_file(&self, name: &str, flags: OFlags) -> io::Result<Option<File>> {
-        let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let path = self.path.join(name);
         let fd = match rustix::fs::openat(&self.dir, name, flags, Mode::RUSR | Mode::WUSR) {
             Ok(fd) => fd,
@@ -272,6 +273,8 @@ impl BoundDir {
         };
         let stat = rustix::fs::fstat(&fd)?;
         private_to(&stat, FileType::RegularFile, self.uid).map_err(|why| refuse(&path, why))?;
+        let flags = rustix::fs::fcntl_getfl(&fd)?;
+        rustix::fs::fcntl_setfl(&fd, flags - OFlags::NONBLOCK)?;
         Ok(Some(File::from(fd)))
     }
 
