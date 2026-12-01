@@ -17,6 +17,8 @@ VALID, INVALID = HERE / "valid", HERE / "invalid"
 COMMENTS_VALID, COMMENTS_INVALID = HERE / "comments" / "valid", HERE / "comments" / "invalid"
 RESOLUTION = HERE / "resolution" / "cases.json"
 PING = HERE / "ping"
+WITHHELD_TITLE = "Title withheld by the privacy guard"
+WITHHELD_REASON = "record withheld by the privacy guard"
 
 KINDS = (
     "spec-to-approve",
@@ -495,6 +497,22 @@ class FeedContract(unittest.TestCase):
                 emitted, ledger = select_pings(run["cards"], ledger, run["at"])
                 self.assertEqual(emitted, run["expect_pings"])
                 self.assertEqual(errors(ledger, ledger_schema, self.schema), [])
+
+    def test_public_github_text_keeps_its_card_and_a_refused_title_is_withheld(self):
+        base = load(VALID / "pr-ready-to-merge.json")
+        card = base["cards"][0]
+        renamed = json.loads(json.dumps(card).replace("syn-owner/syn-app", "syn-owner/org_tools"))
+        for ok in ({**card, "title": "Bump lodash@4.17.21 in /web"}, renamed):
+            with self.subTest(title=ok["title"], repo=ok["record"]["repository"]):
+                self.assertEqual(refusals({**base, "cards": [ok]}, self.schema), [])
+        refused = {**card, "title": "Document org_settings migration"}
+        self.assertTrue(errors(refused, {"$ref": "#/$defs/card"}, self.schema))
+        doc = load(VALID / "title-withheld.json")
+        self.assertEqual(refusals(doc, self.schema), [])
+        self.assertEqual([c["title"] for c in doc["cards"]], [WITHHELD_TITLE])
+        self.assertEqual([u["reason"] for u in doc["unavailable"]], [WITHHELD_REASON])
+        for phrase in (WITHHELD_TITLE, WITHHELD_REASON):
+            self.assertIn(f"`{phrase}`", self.text)
 
     def test_privacy_refuses_key_email_and_account_id_shapes(self):
         def walk_strings(node, at="#"):
