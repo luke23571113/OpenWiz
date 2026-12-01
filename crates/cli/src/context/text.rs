@@ -1,4 +1,3 @@
-//! The human text (#4895, CW2): "about" on every count, unknown never zero.
 use super::report::{AgentState, Answer, Margin, Outcome, Report, Tokens};
 
 pub fn report(report: &Report) -> String {

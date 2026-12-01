@@ -1,5 +1,3 @@
-//! The `openwiz.context-window.v1` shapes (contracts/context-window.v1.md).
-//! Every later ticket fills these in; none changes them without a contract change.
 use serde::Serialize;
 
 pub const SCHEMA: &str = "openwiz.context-window.v1";
@@ -19,7 +17,6 @@ pub struct Report {
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Project {
-    /// The project root's folder name only, never a path.
     pub folder: String,
 }
 
@@ -37,7 +34,6 @@ pub struct Estimate {
     pub margins: Margins,
 }
 
-/// One margin per agent family: `claude` for Claude Code, `gpt` for Codex.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Margins {
     pub claude: Margin,
@@ -112,7 +108,6 @@ pub enum ConfigFolder {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentUnknown {
-    /// This build does not read the agent's folders yet.
     NotRead,
     Unreadable,
 }
@@ -124,7 +119,6 @@ pub struct Item {
     pub origin: Origin,
     pub loads: Loads,
     pub tokens: Tokens,
-    /// Present for a skill, absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub triggers: Option<Triggers>,
 }
@@ -163,7 +157,6 @@ pub enum Tokens {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum TokensUnknown {
-    /// A tool server whose tool list the agent has not stored; OpenWiz never starts it.
     NotStarted,
     Unreadable,
     NotRead,
@@ -186,9 +179,7 @@ pub enum TriggersUnknown {
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct Totals {
-    /// The sum of the known estimates of the items that load at launch.
     pub known_tokens: u64,
-    /// How many items that load at launch have an unknown count.
     pub unknown_items: u64,
 }
 
@@ -216,8 +207,6 @@ pub enum Applicability {
     CantApply { reason: String },
 }
 
-/// The one per-project switch OpenWiz may write: Claude Code's `skillOverrides`
-/// in the project's local, uncommitted settings.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct Setting {
     pub file: &'static str,
@@ -229,7 +218,6 @@ pub const CLAUDE_SETTING: Setting = Setting {
     key: "skillOverrides",
 };
 
-/// An apply or undo answer.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Answer {
     pub schema: &'static str,
@@ -288,7 +276,6 @@ pub struct Change {
     pub to: SettingValue,
 }
 
-/// A `skillOverrides` value, or `absent` when the skill has no entry.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SettingValue {

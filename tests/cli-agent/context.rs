@@ -1,5 +1,3 @@
-//! CW1 (#4893): the `openwiz.context-window.v1` contract, its golden homes and
-//! the `openwiz context` skeleton. Every input is synthetic.
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +23,6 @@ fn contract() -> Value {
     load(&Path::new(ROOT).join("contracts/context-window.v1.schema.json"))
 }
 
-/// Errors from validating `doc` against one named definition of the contract.
 pub(super) fn check(definition: &str, doc: &Value) -> Vec<String> {
     let mut one = contract();
     one.as_object_mut().unwrap().remove("oneOf");
@@ -133,9 +130,6 @@ fn cw1_each_golden_home_has_one_golden_report_with_no_private_text() {
     }
 }
 
-/// A golden home copied into a sandbox: `dot-` folders become `.` folders, a
-/// trailing `.in` is dropped, and `@HOME@`, `@PROJECT_KEY@` and
-/// `@DAYS_AGO_<n>@` are filled in (the contract's fixture rules).
 pub(super) struct Home {
     pub(super) sandbox: Sandbox,
     pub(super) home: PathBuf,
@@ -188,7 +182,12 @@ impl Home {
     }
 
     pub(super) fn run(&self, args: &[&str]) -> Output {
-        Command::new(fixture_cli())
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(fixture_cli());
+        command
             .args(args)
             .env_clear()
             .env("PATH", self.sandbox.0.join("bin"))
@@ -197,12 +196,10 @@ impl Home {
             .env("CP1_CALLS", self.sandbox.0.join("calls"))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&self.cwd)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
     }
 
-    /// Every file under the sandbox, with its bytes: to prove a run wrote nothing.
     pub(super) fn tree(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
             for entry in fs::read_dir(dir).unwrap() {
@@ -303,6 +300,27 @@ fn cw1_show_prints_a_schema_valid_all_unknown_report_on_every_golden_home() {
         );
         assert_eq!(home.tree(), before, "{name}: show wrote nothing");
     }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn cw1_show_can_retry_after_output_fails_without_changing_the_home() {
+    let home = Home::new("full");
+    let before = home.tree();
+    let args = ["context", "--json"];
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let failed = home.command(&args).stdout(full).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(failed.stderr, b"openwiz context: could not write output\n");
+    assert_eq!(home.tree(), before);
+
+    let retry = home.run(&args);
+    assert!(retry.status.success());
+    assert!(check("report", &serde_json::from_slice(&retry.stdout).unwrap()).is_empty());
+    assert_eq!(home.tree(), before);
 }
 
 #[test]

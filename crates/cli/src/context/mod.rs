@@ -1,11 +1,3 @@
-//! `openwiz context`: what each coding agent loads before the user types
-//! (contracts/context-window.v1.md, spec #4892).
-//!
-//! CW1 (#4893) ships the shape and the command; each later ticket fills in only
-//! its own file: `loads.rs`, `estimate.rs` and `text.rs` (#4895), `triggers.rs`
-//! (#4896), `project.rs` and `recommend.rs` (#4898), `apply.rs` (#4903).
-//! Show reads local files only: no network call, no child process.
-
 pub mod apply;
 pub mod estimate;
 pub mod loads;
@@ -46,19 +38,13 @@ impl Form {
     }
 }
 
-/// Where this run reads: the user's home, each agent's config-folder setting,
-/// the current directory and its project root, and the time it was read.
 #[derive(Clone, Debug)]
 pub struct Context {
     pub home: Option<PathBuf>,
-    /// `CLAUDE_CONFIG_DIR` when set and not empty.
     pub claude_config_dir: Option<PathBuf>,
-    /// `CODEX_HOME` when set and not empty.
     pub codex_home: Option<PathBuf>,
     pub cwd: PathBuf,
-    /// The nearest directory at or above `cwd` holding `.git`; otherwise `cwd`.
     pub root: PathBuf,
-    /// Seconds since the Unix epoch.
     pub now: u64,
 }
 
@@ -180,7 +166,6 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
     code
 }
 
-/// The report for this project: what loads, then triggers, then recommendations.
 pub fn show(context: &Context) -> Report {
     let mut agents = loads::agents(context);
     triggers::fill(context, &mut agents);
@@ -242,7 +227,6 @@ fn usage(args: &[String], message: &str, stdout: &mut dyn Write, stderr: &mut dy
     crate::EXIT_USAGE
 }
 
-/// RFC 3339 UTC, whole seconds.
 pub fn utc(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
