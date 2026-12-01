@@ -1,10 +1,13 @@
 {
   "kind": "released",
-  "about": "9.5.0 is published and carries the brief's fix: the from-a-user report gets exactly Fixed in 9.5.0. once and closes.",
+  "about": "9.5.0 is published and its tag contains the brief's fix: the from-a-user report gets exactly Fixed in 9.5.0. once and closes, and its private follow-up is due.",
   "input": {
     "release": {
       "version": "9.5.0",
-      "published": true
+      "published": true,
+      "contains": [
+        "openwizdev/OpenWiz#9301"
+      ]
     },
     "pull_requests": [
       {
@@ -62,6 +65,9 @@
       ]
     ],
     "closes": [
+      9110
+    ],
+    "follow_up": [
       9110
     ]
   }

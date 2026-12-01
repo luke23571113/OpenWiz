@@ -4,7 +4,10 @@
   "input": {
     "release": {
       "version": "9.5.0",
-      "published": false
+      "published": false,
+      "contains": [
+        "openwizdev/OpenWiz#9301"
+      ]
     },
     "pull_requests": [
       {
@@ -56,6 +59,7 @@
   },
   "expect": {
     "comments": [],
-    "closes": []
+    "closes": [],
+    "follow_up": []
   }
 }

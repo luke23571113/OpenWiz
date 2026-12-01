@@ -56,5 +56,12 @@
   {"case": "pass-identity", "valid": "pass-report", "at": ["identity"]},
   {"case": "request-no-sign-in", "valid": "connector-request", "at": ["password"], "value": "synthetic"},
   {"case": "run-reads-only", "valid": "connector-run", "at": ["outcome"], "value": "sent"},
-  {"case": "run-no-text", "valid": "connector-run", "at": ["text"], "value": "Synthetic words."}
+  {"case": "run-no-text", "valid": "connector-run", "at": ["text"], "value": "Synthetic words."},
+  {"case": "bug-literals-missing", "valid": "bug-item", "at": ["verified_literals"]},
+  {"case": "bug-literals-empty", "valid": "bug-item", "at": ["verified_literals"], "value": []},
+  {"case": "bug-literals-person", "valid": "bug-item", "at": ["verified_literals", 1, "literals"], "value": []},
+  {"case": "gate-people-literals", "valid": "privacy-gate-passed", "at": ["literals", "people"], "value": 0},
+  {"case": "unavailable-never-passes", "valid": "privacy-gate-unavailable", "at": ["result"], "value": {"outcome": "passed"}},
+  {"case": "release-fix-evidence", "valid": "release-closing", "at": ["closed", 0, "fix"]},
+  {"case": "retry-public-state", "valid": "release-closing-retry", "at": ["closed", 0, "public"], "value": "retried"}
 ]

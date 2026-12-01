@@ -253,17 +253,35 @@ class PlantedBreaks(unittest.TestCase):
 
     def test_the_release_closes_a_fixed_from_a_user_report_once(self):
         fixed = "[[9110, 'Fixed in 9.5.0.']]"
-        self.refused(case('released', lambda d: d['input']['release'].update(published=False)),
-                     f'released.json: comments must be [], the case expects {fixed}',
-                     'released.json: closes must be [], the case expects [9110]', 'fixtures: no released case')
+        nothing = (f'released.json: comments must be [], the case expects {fixed}',
+                   'released.json: closes must be [], the case expects [9110]',
+                   'released.json: follow_up must be [], the case expects [9110]', 'fixtures: no released case')
+        self.refused(case('released', lambda d: d['input']['release'].update(published=False)), *nothing)
 
         def commented(d):
             d['input']['issues']['9110']['comments'].append({'author': 'synthetic-maintainer', 'body': 'Fixed in 9.5.0.'})
         self.refused(case('released', commented), f'released.json: comments must be [], the case expects {fixed}',
                      'fixtures: no released case')
-        self.refused(case('released', lambda d: d['input']['issues']['9111'].update(milestone='9.6.0')),
+        self.refused(case('released', lambda d: d['input']['issues']['9111'].update(milestone='9.6.0')), *nothing)
+
+    def test_a_fix_that_missed_the_release_cut_closes_nothing(self):
+        fixed = "[[9110, 'Fixed in 9.5.0.']]"
+        self.refused(case('released', lambda d: d['input']['release'].update(contains=[])),
                      f'released.json: comments must be [], the case expects {fixed}',
-                     'released.json: closes must be [], the case expects [9110]', 'fixtures: no released case')
+                     'released.json: closes must be [], the case expects [9110]',
+                     'released.json: follow_up must be [], the case expects [9110]', 'fixtures: no released case')
+        self.refused(case('released-after-cut', lambda d: d['input']['release'].update(contains=['openwizdev/OpenWiz#9301'])),
+                     f'released-after-cut.json: comments must be {fixed}, the case expects []',
+                     'released-after-cut.json: closes must be [9110], the case expects []',
+                     'released-after-cut.json: follow_up must be [9110], the case expects []',
+                     'fixtures: no missed the cut case')
+
+    def test_the_private_follow_up_does_not_wait_on_the_open_issue(self):
+        self.refused(case('released-closed-earlier', lambda d: d['expect'].update(follow_up=[])),
+                     'released-closed-earlier.json: follow_up must be [9110], the case expects []')
+        self.refused(case('released-closed-earlier', lambda d: d['input']['issues']['9110']['comments'].clear()),
+                     "released-closed-earlier.json: comments must be [[9110, 'Fixed in 9.5.0.']], the case expects []",
+                     'fixtures: no follow up after close case')
 
     def test_a_merge_never_closes_a_from_a_user_report(self):
         self.refused(case('released', lambda d: d['input']['pull_requests'][0]['closes'].append(
@@ -274,6 +292,7 @@ class PlantedBreaks(unittest.TestCase):
         self.refused(case('released-unpublished', lambda d: d['input']['release'].update(published=True)),
                      "released-unpublished.json: comments must be [[9110, 'Fixed in 9.5.0.']], the case expects []",
                      'released-unpublished.json: closes must be [9110], the case expects []',
+                     'released-unpublished.json: follow_up must be [9110], the case expects []',
                      'fixtures: no release posts nothing case')
 
     def _replace_facts_line(self, new_line):

@@ -50,7 +50,12 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
 | draft-title-line | `bug-item` | An issue title is one line. |
 | security-answer | `bug-item` | Security is `no`, `yes` or `unsure`. |
 | owner-yes-digest | `bug-item` | The owner's yes is bound to the exact text by its digest. |
+| bug-literals-missing | `bug-item` | The filer gets every verified person's literals with the bug item. |
+| bug-literals-empty | `bug-item` | An empty literals list is no list: it refuses. |
+| bug-literals-person | `bug-item` | Each verified person brings at least one literal. |
 | gate-owner-literals | `privacy-gate-passed` | The owner's literals list is required. |
+| gate-people-literals | `privacy-gate-passed` | A gate that ran checked at least one verified person's literals. |
+| unavailable-never-passes | `privacy-gate-unavailable` | Missing literals refuse; they never pass as an empty list. |
 | gate-no-text | `privacy-gate-refused` | A gate refusal never holds the matched text. |
 | gate-names-rule | `privacy-gate-refused` | A gate refusal names its rule. |
 | advisory-never-issue | `security-route` | A security item becomes a private advisory, never an issue. |
@@ -65,9 +70,11 @@ repository root with `python3 -I contracts/fixtures/customer-loop/test_fixtures.
 | refused-files-nothing | `refused` | A refusal files nothing. |
 | uncertain-read | `uncertain` | A lost response is reconciled by reading, never retried. |
 | release-comment | `release-closing` | A closed issue gets exactly `Fixed in <version>.` |
+| release-fix-evidence | `release-closing` | A closed issue names the fix the published version contains. |
 | release-published | `release-closing` | Only a published version closes issues. |
 | shipped-draft | `release-closing` | The it-shipped note is a draft the loop never sends. |
 | release-proof | `release-closing` | Done carries the release's link as proof. |
+| retry-public-state | `release-closing-retry` | Each closed issue says whether this run posted or found the public close. |
 | stripe-name | `pass-request` | The Stripe key is looked up only by its fixed name. |
 | stripe-no-key | `pass-request` | The request never carries the key itself. |
 | sweep-window | `pass-request` | The sweep window is 1 to 365 days. |
