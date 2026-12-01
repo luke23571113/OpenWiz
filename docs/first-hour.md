@@ -60,9 +60,9 @@ app at [openwiz.dev/app](https://openwiz.dev/app/):
    its base. A closed pull request or a progress count is never a verified
    merge.
 
-## OpenWiz 0.1.1 (coming next)
+## OpenWiz 0.1.1
 
-Requires **OpenWiz 0.1.1 or later** (not released yet) with WizSkills `v0.5.0`
+Requires **OpenWiz 0.1.1 or later** (released 2026-12-01) with WizSkills `v0.5.0`
 — do not use its Connect commands on 0.1.0, where `openwiz models` does not
 take `--host`. On 0.1.1,
 [the install skill's onboarding road](https://github.com/openwizdev/WizSkills/blob/cf2abfe13020661b47c47adb71afa993caaf16bf/skills/install/SKILL.md#6-the-onboarding-road)
