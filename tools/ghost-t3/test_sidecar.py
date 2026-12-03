@@ -197,6 +197,39 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class GuardTests(unittest.TestCase):
+    def test_debug_discovery_refuses_redirect_and_retries_the_same_port(self):
+        requests = []
+        target_url = "http://127.0.0.1:3773/app"
+
+        class Discovery(BaseHTTPRequestHandler):
+            log_message = lambda self, *args: None
+
+            def do_GET(self):
+                requests.append(self.path)
+                if len(requests) == 1:
+                    self.send_response(302)
+                    self.send_header("Location", "/unexpected")
+                    self.end_headers()
+                    return
+                port = self.server.server_port
+                local = {"type": "page", "url": target_url,
+                         "id": "local", "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/local"}
+                other_port = 1 if port != 1 else 2
+                foreign = dict(local, id="foreign",
+                               webSocketDebuggerUrl=f"ws://127.0.0.1:{other_port}/devtools/page/foreign")
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps([local, foreign]).encode())
+
+        with running_server(lambda: ThreadingHTTPServer(("127.0.0.1", 0), Discovery)) as server:
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                inject._targets(server.server_port, target_url)
+            self.assertEqual(refused.exception.code, 302)
+            refused.exception.close()
+            targets = inject._targets(server.server_port, target_url)
+            self.assertEqual([target["id"] for target in targets], ["local"])
+        self.assertEqual(requests, ["/json/list", "/json/list"])
+
     def test_host_route_payload_and_target_guards(self):
         for host in ("example.com", "0.0.0.0", "localhost"):
             with self.assertRaises(ValueError):
