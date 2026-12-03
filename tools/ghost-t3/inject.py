@@ -3,6 +3,7 @@ import json
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -273,16 +274,25 @@ def attach(ws_url, *, engine_port, token, session, target_url, long_press_ms=500
 
 
 def _targets(port, target_url):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
-        data = json.loads(response.read().decode())
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("debug port")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), engine.NoRedirect())
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+            data = json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise
     if not isinstance(data, list):
         raise RuntimeError("debug list refused")
+    debugger_prefix = f"ws://127.0.0.1:{port}/"
     return [
         item for item in data
         if isinstance(item, dict)
         and item.get("type") == "page"
         and target_matches(item.get("url"), target_url)
+        and isinstance(item.get("webSocketDebuggerUrl"), str)
+        and item["webSocketDebuggerUrl"].startswith(debugger_prefix)
     ]
 
 
@@ -305,7 +315,7 @@ def serve(debug_port, engine_port, token, session, target_url, *,
             for target in targets:
                 ident = target.get("id")
                 ws = target.get("webSocketDebuggerUrl")
-                if not isinstance(ident, str) or not isinstance(ws, str):
+                if not isinstance(ident, str):
                     continue
                 live_ids.add(ident)
                 page = seen.get(ident)

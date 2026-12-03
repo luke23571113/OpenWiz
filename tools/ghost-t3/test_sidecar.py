@@ -225,7 +225,6 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as refused:
                 inject._targets(server.server_port, target_url)
             self.assertEqual(refused.exception.code, 302)
-            refused.exception.close()
             targets = inject._targets(server.server_port, target_url)
             self.assertEqual([target["id"] for target in targets], ["local"])
         self.assertEqual(requests, ["/json/list", "/json/list"])

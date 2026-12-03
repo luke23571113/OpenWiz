@@ -13,7 +13,7 @@ class EngineError(Exception):
         self.code = code or "engine refused"
 
 
-class _NoRedirect(HTTPRedirectHandler):
+class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
@@ -47,7 +47,7 @@ def call(host, port, token, route, body):
     request = Request(url, data=raw, method="POST")
     request.add_header("Content-Type", "application/json")
     request.add_header("Authorization", "Bearer " + token)
-    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=5) as response:
             status, payload = response.status, response.read(MAX_BODY + 1)
