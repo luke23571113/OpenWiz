@@ -1153,6 +1153,7 @@ fn pairing_store_refuses_once_its_directory_is_opened_or_replaced() {
     assert!(store.verify_token(&token), "issuing dropped the credential");
 }
 
+#[cfg(target_os = "linux")]
 fn finishes_within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
@@ -1161,8 +1162,11 @@ fn finishes_within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static)
     rx.recv_timeout(std::time::Duration::from_secs(5)).ok()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn pairing_store_refuses_a_named_pipe_without_blocking() {
+    use std::os::unix::fs::FileTypeExt;
+
     let home = Scratch::new("pair-fifo");
     let state = home.private_dir("state");
     let mut store = PairingStore::open(&state).expect("open store");
@@ -1173,12 +1177,12 @@ fn pairing_store_refuses_a_named_pipe_without_blocking() {
         let entry = ghost.join(name);
         let saved = fs::read(&entry).unwrap();
         fs::remove_file(&entry).unwrap();
-        let made = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&entry)
-            .status()
-            .expect("run mkfifo");
-        assert!(made.success(), "mkfifo {name}");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &entry,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .unwrap_or_else(|err| panic!("create pipe at {name}: {err}"));
 
         let (tok, mut held) = (token.clone(), store);
         let (verified, back) = finishes_within(move || (held.verify_token(&tok), held))
@@ -1196,11 +1200,15 @@ fn pairing_store_refuses_a_named_pipe_without_blocking() {
         let reopened = finishes_within(move || PairingStore::open(&dir).is_ok())
             .unwrap_or_else(|| panic!("open blocked on a pipe at {name}"));
         assert!(!reopened, "opened a store with a pipe at {name}");
+        assert!(fs::symlink_metadata(&entry).unwrap().file_type().is_fifo());
 
         fs::remove_file(&entry).unwrap();
         fs::write(&entry, &saved).unwrap();
         fs::set_permissions(&entry, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(store.verify_token(&token), "restored {name} should verify");
+        let retry = store.issue_code().expect("issue after restoring the entry");
+        assert!(store.exchange_code(&retry, Surface::Cli).unwrap().is_some());
+        assert!(store.verify_token(&token), "retry lost the original token");
     }
 }
 
