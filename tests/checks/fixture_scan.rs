@@ -1321,7 +1321,6 @@ fn policy_version(value: &Value) -> bool {
     })
 }
 
-// Keep the embedded release-record shape in sync with contracts/hot-update.v1.schema.json.
 fn policy_release_record(record: &Value) -> bool {
     policy_fields(record, &["schema", "record", "latest", "pulled"])
         && record["schema"] == "openwiz.hot-update.v1"
