@@ -29,9 +29,14 @@ PRIVATE_SHAPES = [
 ]
 
 
-def skill_argv_commands(home_py):
+def skill_fix_names(tree):
+    return {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+            for t in node.targets if isinstance(t, ast.Name) and t.id.endswith("_FIX")}
+
+
+def skill_argv_commands(tree):
     found = set()
-    for node in ast.walk(ast.parse(home_py.read_text(encoding="utf-8"))):
+    for node in ast.walk(tree):
         if isinstance(node, ast.List) and node.elts and all(
                 isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
             words = [e.value for e in node.elts]
@@ -68,7 +73,8 @@ def main(argv):
     root, home_py, t3_docs = Path(argv[1]), Path(argv[2]), [Path(p) for p in argv[3:]]
     page_path, install_path = root / "docs/home.md", root / "docs/install.md"
     try:
-        known = skill_argv_commands(home_py)
+        tree = ast.parse(home_py.read_text(encoding="utf-8"))
+        known, fixes = skill_argv_commands(tree), skill_fix_names(tree)
         t3_help = "\n".join(p.read_text(encoding="utf-8") for p in t3_docs)
         install = install_path.read_text(encoding="utf-8")
         page = page_path.read_text(encoding="utf-8") if page_path.is_file() else ""
@@ -101,6 +107,15 @@ def main(argv):
     leaks = [m.group(0) for pattern in PRIVATE_SHAPES for m in pattern.finditer(page)]
     results.append(("no real account, project or identifier", bool(page) and not leaks,
                     ", ".join(leaks) or ("no page" if not page else "none")))
+
+    boot = page.split("**Boot Wiz.**", 1)[1].split("\n## ", 1)[0] if "**Boot Wiz.**" in page else ""
+    stops = [s for s in sentences(boot) if re.search(r"\bhandoff page\b", s, re.I)
+             and re.search(r"\bmissing\b", s, re.I) and re.search(r"\bunreadable\b", s, re.I)
+             and re.search(r"\bstops?\b[^.]*\bbefore\b[^.]*\bpins?\b", s, re.I) and ".openwiz/home/" in s]
+    results.append(("boot says a missing handoff page stops before the pin and .openwiz/home/",
+                    "HANDOFF_FIX" in fixes and bool(stops),
+                    "home.py has no handoff check" if "HANDOFF_FIX" not in fixes
+                    else (stops[0] if stops else "no such sentence in the Boot Wiz step")))
 
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
