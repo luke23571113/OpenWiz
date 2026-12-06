@@ -602,5 +602,47 @@ class FetchTests(unittest.TestCase):
         self.assert_ok(self.add())
         self.assertEqual(self.helper_hosts(), (['synthetic-host'], []))
 
+    def test_list_and_update_refuse_unsafe_approval_files(self):
+        self.publish(self.package(), FIXTURES / 'good')
+        self.assert_ok(self.add(answer='yes'))
+        folder = self.root / 'drivers/synthetic-host'
+        approval = folder / 'approval.json'
+        good = approval.read_bytes()
+
+        approval.chmod(0o644)
+        self.assert_refused(self.command('list', '--root', str(self.root)), 'saved approval for synthetic-host')
+        self.assert_refused(self.update(), 'saved approval for synthetic-host')
+        approval.chmod(0o600)
+
+        alias = folder / 'approval-hardlink.json'
+        alias.hardlink_to(approval)
+        try:
+            self.assert_refused(self.command('list', '--root', str(self.root)), 'saved approval for synthetic-host')
+        finally:
+            alias.unlink()
+
+        target = Path(self.tmp.name) / 'other-approval.json'
+        target.write_bytes(good)
+        target.chmod(0o600)
+        approval.unlink()
+        approval.symlink_to(target)
+        self.assert_refused(self.command('list', '--root', str(self.root)), 'saved approval for synthetic-host')
+        approval.unlink()
+        approval.write_bytes(good)
+        approval.chmod(0o600)
+
+        trust = folder / fetch.TRUST_FILE
+        trust_good = trust.read_bytes()
+        trust_target = Path(self.tmp.name) / 'other-trust'
+        trust_target.write_bytes(trust_good)
+        trust_target.chmod(0o600)
+        trust.unlink()
+        trust.symlink_to(trust_target)
+        self.assertIsNone(fetch.approval_source(self.root, 'synthetic-host'))
+        trust.unlink()
+        trust.write_bytes(trust_good)
+        trust.chmod(0o600)
+        self.assertEqual(fetch.approval_source(self.root, 'synthetic-host'), 'verified')
+
 if __name__ == '__main__':
     unittest.main()
