@@ -7,7 +7,7 @@ declares that package, and `python3 -I` on a stock Python stops with
 
 Run it in a virtual environment with jsonschema 4.23.0:
 
-```sh
+```sh no-run: needs package downloads and a local OpenWiz checkout
 python3 -m venv /tmp/ow-3138-evidence
 /tmp/ow-3138-evidence/bin/pip install 'jsonschema==4.23.0'
 /tmp/ow-3138-evidence/bin/python -I docs/evidence/3138/test_contracts.py
