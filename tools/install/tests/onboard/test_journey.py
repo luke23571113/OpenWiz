@@ -198,8 +198,12 @@ class Journey:
         self.settings = {k: said[k] for k in ('harness', 'model', 'effort')}
 
     def git(self, *args):
-        return subprocess.run(['git', '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid', *args],
-                              check=True, capture_output=True, timeout=60)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_CONFIG_')}
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        return subprocess.run(
+            ['git', '-c', 'core.hooksPath=' + os.devnull, '-c', 'user.name=Synthetic',
+             '-c', 'user.email=synthetic@example.invalid', *args],
+            check=True, capture_output=True, env=env, timeout=60)
 
     def origin_write(self, files):
         work = Path(tempfile.mkdtemp(prefix='origin-', dir=self.dir))
@@ -1063,6 +1067,40 @@ class DemoToInit(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout)
         self.assertEqual(self.world(j)['repos'], world['repos'], 'a repeat only reads')
         self.assertEqual(self.writes(j), [['POST', 'user/repos'], *SEED_WRITES])
+
+    # Catches: Journey.git() inheriting a host global core.hooksPath pre-push
+    # hook and breaking synthetic fixture setup.
+    def test_git_helper_ignores_host_pre_push_hook(self):
+        with tempfile.TemporaryDirectory(prefix='onboard-hook-') as raw:
+            root = Path(raw)
+            hooks = root / 'hooks'
+            hooks.mkdir()
+            hook = hooks / 'pre-push'
+            hook.write_text('#!/bin/sh\necho blocked-by-host-hook >&2\nexit 1\n')
+            hook.chmod(0o755)
+            gitconfig = root / 'gitconfig'
+            gitconfig.write_text('[core]\n\thooksPath = %s\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent\n' % hooks)
+            overrides = {
+                'GIT_CONFIG_GLOBAL': str(gitconfig),
+                'GIT_CONFIG_COUNT': '2',
+                'GIT_CONFIG_KEY_0': 'core.hooksPath',
+                'GIT_CONFIG_VALUE_0': str(hooks),
+                'GIT_CONFIG_KEY_1': 'commit.gpgsign',
+                'GIT_CONFIG_VALUE_1': 'true',
+            }
+            prior = {k: os.environ.get(k) for k in overrides}
+            os.environ.update(overrides)
+            try:
+                j = Journey(self)
+                j.origin_write({'probe.txt': 'ok\n'})
+                pushed = j.git('--git-dir', str(j.origin), 'show', 'main:probe.txt').stdout
+                self.assertEqual(pushed, b'ok\n')
+            finally:
+                for k, v in prior.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
 if __name__ == '__main__':
     unittest.main()
