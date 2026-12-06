@@ -87,8 +87,7 @@ class FunPacks(unittest.TestCase):
         for pack_id in FAMILY:
             persona = load(PERSONAS / pack_id / "persona.json")
             names.append(persona["name"])
-            row = (f"| [`{pack_id}`]({pack_id}/) | {persona['name']} | fun | "
-                   f"{persona['vibe']} | `{persona['speech']['voice_id']}` |")
+            row = f"| [{pack_id}]({pack_id}/) | {persona['name']} | Fun | {persona['vibe']} |"
             with self.subTest(row=pack_id):
                 self.assertEqual(rows.count(row), 1)
         self.assertEqual(len(set(names)), len(FAMILY))
