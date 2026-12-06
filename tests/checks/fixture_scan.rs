@@ -1400,6 +1400,69 @@ fn fixtures_contain_only_synthetic_values() {
 }
 
 #[test]
+fn hot_update_policy_scan_reads_only_the_exact_fixtures() {
+    let dir = Path::new(FIXTURES).join("hot-update-policy");
+    for (name, other_paths) in [
+        ("cases.json", ["nested/cases.json", "other.json"]),
+        ("test_cases.py", ["nested/test_cases.py", "other.py"]),
+    ] {
+        let path = dir.join(name);
+        let bad = scan_file(&path);
+        assert!(bad.is_empty(), "{name}: {:?}", &bad[..bad.len().min(3)]);
+        let text = fs::read_to_string(path).unwrap();
+        for other in other_paths {
+            assert!(!scan_text(&dir.join(other), &text).is_empty(), "{other}");
+        }
+    }
+}
+
+#[test]
+fn hot_update_policy_scan_refuses_malformed_or_private_data() {
+    let dir = Path::new(FIXTURES).join("hot-update-policy");
+    let path = dir.join("cases.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let duplicate = text.replacen(
+        r#""latest": "0.2.10""#,
+        r#""lat\u0065st": "0.2.8", "latest": "0.2.10""#,
+        1,
+    );
+    for invalid in [
+        duplicate.as_str(),
+        text.trim_end().strip_suffix('}').unwrap(),
+    ] {
+        let bad = scan_text(&path, invalid);
+        assert!(
+            bad.iter().any(|finding| finding.contains("strict JSON")),
+            "{bad:?}"
+        );
+    }
+
+    let mut matrix = crate::strict_json::parse(text.as_bytes()).unwrap();
+    matrix["offers"]["pulled"]["release"]["pulled"][0]["syntheticExtra"] = json!(true);
+    let bad = scan_text(&path, &matrix.to_string());
+    assert!(
+        bad.iter()
+            .any(|finding| finding.contains("unrecognized policy offer")),
+        "{bad:?}"
+    );
+
+    let encoded = text.replacen("syn-patch-no-default", r"syn-\u0073k-example", 1);
+    let bad = scan_text(&path, &encoded);
+    assert!(
+        bad.iter()
+            .any(|finding| finding.contains("private-looking")),
+        "{bad:?}"
+    );
+
+    let source = concat!("# planted ", "gh", "p_example\n");
+    let bad = scan_text(&dir.join("test_cases.py"), source);
+    assert!(
+        bad.iter().any(|finding| finding == concat!("gh", "p_")),
+        "{bad:?}"
+    );
+}
+
+#[test]
 fn release_candidate_examples_have_scoped_synthetic_provenance() {
     let dir = Path::new(FIXTURES).join("release/candidate");
     for name in [
