@@ -933,7 +933,7 @@ def add(name, root, build, commit, answer, client):
 
 
 def private_record(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         meta = os.fstat(fd)
         if (not stat.S_ISREG(meta.st_mode) or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_uid != os.getuid()
@@ -941,6 +941,8 @@ def private_record(path):
             raise ValueError('not a private regular file')
         with os.fdopen(fd, 'rb', closefd=False) as stream:
             raw = stream.read(KEY_HOST_LIMIT + 1)
+        if len(raw) > KEY_HOST_LIMIT:
+            raise ValueError('record exceeds byte limit')
     finally:
         os.close(fd)
     return load_json(raw)
@@ -1028,10 +1030,10 @@ def approvals(root):
         if child.name.startswith('.') or child.is_symlink() or not child.is_dir():
             continue
         path = child / 'approval.json'
-        if path.is_symlink() or not path.is_file():
+        if not path.exists() and not path.is_symlink():
             continue
         try:
-            value = load_json(path.read_text(encoding='utf-8'))
+            value = private_record(path)
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
             raise Refused('the saved approval for %s is not valid' % child.name,
                           'add that driver again; nothing else was changed')
@@ -1046,13 +1048,21 @@ def approvals(root):
 def approval_source(root, name):
     path = root / 'drivers' / name / TRUST_FILE
     try:
-        meta = path.lstat()
-        if (stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
-                and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_nlink == 1 and meta.st_size <= 9):
-            return path.read_text(encoding='utf-8').strip()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1 or meta.st_size > 9):
+            return None
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            raw = stream.read(10)
+        return raw.decode('utf-8').strip() if len(raw) <= 9 else None
     except (OSError, UnicodeError):
-        pass
-    return None
+        return None
+    finally:
+        os.close(fd)
 
 
 def decide(old, old_kind, package, publisher, kind, key_hosts=(None, None)):
