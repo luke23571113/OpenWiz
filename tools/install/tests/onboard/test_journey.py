@@ -199,7 +199,7 @@ class Journey:
         self.settings = {k: said[k] for k in ('harness', 'model', 'effort')}
 
     def git(self, *args):
-        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_CONFIG_')}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.run(
             ['git', '-c', 'core.hooksPath=' + os.devnull, '-c', 'user.name=Synthetic',
