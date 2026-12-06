@@ -139,10 +139,7 @@ def runs_in(condition, event, parts, suites, part):
     return bool(evaluate(condition, {'github.event_name': event, 'matrix.part': part}))
 
 
-def plan_findings(ci, release_parts):
-    # Every selection the planner can make: the merge queue's full run and each
-    # pull request's set of release suites. A selected suite's step must run in
-    # exactly one planned part, and an unselected suite's step in none.
+def suites_run_once_per_planner_selection(ci, release_parts):
     release = [step for step in steps(ci) if step['job'] == 'release']
     suite_steps = [(re.search(rf"{SELECTION}\.suites, '([\w-]+)'", step['if']), step) for step in release]
     suite_steps = [(match.group(1), step) for match, step in suite_steps if match]
@@ -181,7 +178,7 @@ def main():
     else:
         release_parts = planner(None)
         matrix = [str(part) for part in release_parts]
-        failed += plan_findings(ci, release_parts)
+        failed += suites_run_once_per_planner_selection(ci, release_parts)
     used = {place.split('(')[1][:-1] for places in after.values() for place in places if place.startswith('release (')}
     failed += [f'release part {part} runs no suite' for part in matrix if part not in used]
     failed += [f'a step runs in release part {part}, which the matrix lacks' for part in used if part not in matrix]
