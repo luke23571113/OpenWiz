@@ -67,7 +67,7 @@ Run these on the home machine. The commands come from T3's own docs at [v0.1.14]
 
    > boot wiz
 
-   Boot checks the T3 service, T3 Connect, the GitHub remote and the orchestrator row. If one fails, Wiz replies with one line naming the fix and writes nothing. Fix it and say "boot wiz" again. When all pass, Wiz pins the thread, titles it `Wiz`, creates `.openwiz/home/` and replies in one line with what it found, naming any late loop. Boot never overwrites a loop's existing state or ok log, so you can boot again at any time.
+   Boot reads your project's handoff page, the page the [handoff skill](https://github.com/openwizdev/WizSkills/blob/b6405b2daec703582794260dc7e06900d77f9777/skills/handoff/SKILL.md) keeps at the path your project's instructions name, and checks the T3 service, T3 Connect, the GitHub remote and the orchestrator row. If one fails, Wiz replies with one line naming the fix and writes nothing. A missing or unreadable handoff page stops boot before Wiz pins the thread and before it creates `.openwiz/home/`. Fix it and say "boot wiz" again. When all pass, Wiz pins the thread, titles it `Wiz`, creates `.openwiz/home/` and replies in one line with what it found, naming any late loop. Boot never overwrites a loop's existing state or ok log, so you can boot again at any time.
 
 ## Reach it from your phone
 

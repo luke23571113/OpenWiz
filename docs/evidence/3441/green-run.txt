@@ -8,4 +8,5 @@ PASS no host named as a default: none
 PASS every command is in the home skill's checks or T3's help: 12 commands
 PASS updates install only on the user's yes: An update installs only after your yes, and it keeps your drivers and settings.
 PASS no real account, project or identifier: none
+PASS boot says a missing handoff page stops before the pin and .openwiz/home/: A missing or unreadable handoff page stops boot before Wiz pins the thread and before it creates `.openwiz/home/`.
 exit 0
