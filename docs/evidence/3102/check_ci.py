@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import ast
+import itertools
 import re
 import subprocess
 import sys
@@ -119,6 +121,47 @@ def privacy_findings(ref):
     return findings
 
 
+def planner(ref):
+    tree = ast.parse(read(ref, 'ci/plan_paths.py'))
+    value = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                 and [getattr(target, 'id', None) for target in node.targets] == ['RELEASE_PARTS'])
+    return ast.literal_eval(value)
+
+
+SELECTION = r'fromJSON\(needs\.plan\.outputs\.selection\)'
+
+
+def runs_in(condition, event, parts, suites, part):
+    condition = re.sub(rf"contains\({SELECTION}\.suites, '([\w-]+)'\)",
+                       lambda m: 'true' if m.group(1) in suites else 'false', condition)
+    condition = re.sub(rf'contains\({SELECTION}\.parts, (\d+)\)',
+                       lambda m: 'true' if int(m.group(1)) in parts else 'false', condition)
+    return bool(evaluate(condition, {'github.event_name': event, 'matrix.part': part}))
+
+
+def plan_findings(ci, release_parts):
+    # Every selection the planner can make: the merge queue's full run and each
+    # pull request's set of release suites. A selected suite's step must run in
+    # exactly one planned part, and an unselected suite's step in none.
+    release = [step for step in steps(ci) if step['job'] == 'release']
+    suite_steps = [(re.search(rf"{SELECTION}\.suites, '([\w-]+)'", step['if']), step) for step in release]
+    suite_steps = [(match.group(1), step) for match, step in suite_steps if match]
+    names = sorted({name for suites in release_parts.values() for name in suites})
+    findings = set()
+    selections = [('merge_group', set(names))] + [
+        ('pull_request', set(chosen)) for size in range(1, len(names) + 1)
+        for chosen in itertools.combinations(names, size)]
+    for event, chosen in selections:
+        parts = [part for part, suites in release_parts.items() if chosen.intersection(suites)]
+        for suite, step in suite_steps:
+            count = sum(runs_in(step['if'], event, parts, chosen, part) for part in parts)
+            want = 1 if suite in chosen or event == 'merge_group' else 0
+            if count != want:
+                findings.add(f'suite {suite} runs {count} times, not {want}, when the planner picks '
+                             f'{event} parts {parts}')
+    return sorted(findings)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit('usage: check_ci.py <the commit before #3102>; compares it with this working tree')
@@ -132,7 +175,13 @@ def main():
     twice = {suite: places for suite, places in after.items() if len(places) > 1}
     failed += [f'runs {len(places)} times: {suite}: {places}' for suite, places in sorted(twice.items())]
     failed += [f'no longer runs: {suite}' for suite in sorted(set(before) - set(after))]
-    matrix = re.search(r'^        part: \[(.*)\]$', ci, re.M).group(1).replace(' ', '').split(',')
+    listed = re.search(r'^        part: \[(.*)\]$', ci, re.M)
+    if listed:
+        matrix = listed.group(1).replace(' ', '').split(',')
+    else:
+        release_parts = planner(None)
+        matrix = [str(part) for part in release_parts]
+        failed += plan_findings(ci, release_parts)
     used = {place.split('(')[1][:-1] for places in after.values() for place in places if place.startswith('release (')}
     failed += [f'release part {part} runs no suite' for part in matrix if part not in used]
     failed += [f'a step runs in release part {part}, which the matrix lacks' for part in used if part not in matrix]
