@@ -1319,6 +1319,20 @@ class Boat(unittest.TestCase):
         self.assertEqual([c for c in asked if '-E' in c.split() or 'e' in c.split()], [],
                          'the driver asked ps for process environments')
 
+    def test_without_proc_as_on_macos_a_run_is_found_from_another_time_zone(self):
+        open(self.hold, 'w').close()
+        macos = {'PATH': NO_PROC + os.pathsep + self.env['PATH'], 'NO_PROC_PYTHON': sys.executable}
+        code, out = self.driver('start', REQUEST, TZ='EAST-9', **macos)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.until(lambda: len(self.logged()) == 1))
+        prompt_pid, worker_pid = self.logged()[0][:2]
+        self.assertEqual(self.driver('wake', out, TZ='WEST+5', **macos), (0, dict(out, woke=True)))
+        time.sleep(0.5)
+        self.assertEqual(len(self.logged()), 1, 'wake in another time zone started a second turn')
+        self.assertEqual(self.driver('stop', out, TZ='UTC0', **macos), (0, dict(out, stopped=True)))
+        self.assertEqual((alive(prompt_pid), alive(worker_pid)), (False, False),
+                         'the run still runs after a stop in another zone')
+
     def test_without_proc_as_on_macos_stop_ends_a_worker_writing_the_log_after_its_supervisor_is_gone(self):
         macos = {'PATH': NO_PROC + os.pathsep + self.env['PATH'], 'NO_PROC_PYTHON': sys.executable}
         code, out = self.driver('start', REQUEST, **macos)
