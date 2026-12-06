@@ -3,7 +3,9 @@ import itertools
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
 
@@ -118,6 +120,35 @@ class PolicyFixtureTests(unittest.TestCase):
         del next(iter(matrix["offers"].values()))["release"]["pulled"]
         with self.assertRaisesRegex(ValueError, "release record fails the hot-update schema"):
             validate(matrix, self.validator)
+
+    def test_numeric_patch_applies_without_consent(self):
+        matrix = read_json(HERE / "cases.json")
+        validate(matrix, self.validator)
+        case = next(row for row in matrix["cases"] if row["id"] == "syn-patch-no-auto")
+        self.assertEqual((case["updates"], case["yes"]), ("auto-patches", False))
+        offer = matrix["offers"][case["offer"]]
+        self.assertEqual((offer["verification"], offer["selected"]), ("verified", "0.2.9"))
+        self.assertEqual(offer["release"]["latest"], "0.2.10")
+        self.assertEqual(case["expected"], {
+            "decision": "apply",
+            "selected": "0.2.10",
+            "may_change_selection": True,
+            "may_restart": False,
+        })
+
+    def test_failed_read_leaves_matrix_intact_for_retry(self):
+        original = (HERE / "cases.json").read_bytes()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cases.json"
+            path.write_bytes(original)
+            with patch.object(Path, "read_text", side_effect=OSError("synthetic read failure")):
+                with self.assertRaisesRegex(OSError, "synthetic read failure"):
+                    read_json(path)
+            self.assertEqual(path.read_bytes(), original)
+            matrix = read_json(path)
+            validate(matrix, self.validator)
+            self.assertEqual(matrix, self.matrix)
+            self.assertEqual(path.read_bytes(), original)
 
 
 if __name__ == "__main__":
