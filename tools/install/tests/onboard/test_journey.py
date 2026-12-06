@@ -1068,8 +1068,6 @@ class DemoToInit(unittest.TestCase):
         self.assertEqual(self.world(j)['repos'], world['repos'], 'a repeat only reads')
         self.assertEqual(self.writes(j), [['POST', 'user/repos'], *SEED_WRITES])
 
-    # Catches: Journey.git() inheriting a host global core.hooksPath pre-push
-    # hook and breaking synthetic fixture setup.
     def test_git_helper_ignores_host_pre_push_hook(self):
         with tempfile.TemporaryDirectory(prefix='onboard-hook-') as raw:
             root = Path(raw)
