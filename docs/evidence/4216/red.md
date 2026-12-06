@@ -5,7 +5,7 @@ Plausible bug: the record exists only as a comment, leaving the downstream build
 
 The documentation presence check, run before creating the record:
 
-```sh
+```sh no-run: needs the OpenWiz checkout and its driver evidence files
 if test -s docs/drivers/api-checks/docker.md; then
   printf '%s\n' 'PASS: Docker API-check record exists'
 else

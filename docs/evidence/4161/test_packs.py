@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import runpy
 import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -31,21 +33,25 @@ class PersonaPacks(unittest.TestCase):
         rows = inventory.read_text(encoding="utf-8").splitlines()
         for slug in PACKS:
             with self.subTest(pack=slug):
-                pattern = re.compile(rf"\[([^\]]+)\]\(((?:\./)?{slug}/)\)")
+                pattern = re.compile(
+                    rf"^\| \[{slug}\]\((?P<path>{slug}/)\) \| (?P<name>[^|]+) \| Pro \| [^|]+ \|$"
+                )
                 matches = [match for row in rows if (match := pattern.search(row))]
                 self.assertEqual(len(matches), 1, "each pack needs one inventory link")
-                directory = inventory.parent / matches[0][2]
+                directory = inventory.parent / matches[0]["path"]
                 persona, theme = read_pack(directory)
                 self.assertEqual(persona["family"], "pro")
-                self.assertEqual(persona["name"], matches[0][1])
+                self.assertEqual(persona["name"], matches[0]["name"])
                 self.assertEqual(set(theme["sounds"]), {"needs_you", "status"})
 
     def test_retry_after_partial_theme_read_preserves_existing_data(self):
         source = ROOT / "personas" / PACKS[0]
         self.assertTrue((source / "theme.json").is_file(), "pack theme is missing")
         with TemporaryDirectory() as temp:
-            directory = Path(temp) / source.name
+            packs = Path(temp)
+            directory = packs / source.name
             shutil.copytree(source, directory)
+            checker = [sys.executable, "-I", ROOT / "tools/personas/check_personas.py", packs]
             persona = directory / "persona.json"
             theme = directory / "theme.json"
             original_persona = persona.read_bytes()
@@ -53,10 +59,17 @@ class PersonaPacks(unittest.TestCase):
             theme.write_bytes(b'{"schema":')
             with self.assertRaises(JSONDecodeError):
                 read_pack(directory)
+            failed = subprocess.run(checker, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 1)
+            self.assertEqual(failed.stdout, "")
+            self.assertEqual(failed.stderr, "persona pack 1: invalid or unreadable theme.json\n")
             self.assertEqual(persona.read_bytes(), original_persona)
             self.assertEqual(theme.read_bytes(), b'{"schema":')
             theme.write_bytes(original_theme)
             self.assertEqual(read_pack(directory), read_pack(source))
+            retried = subprocess.run(checker, capture_output=True, text=True, check=True)
+            self.assertEqual(retried.stdout, "persona packs: 1 valid\n")
+            self.assertEqual(retried.stderr, "")
             self.assertEqual(persona.read_bytes(), original_persona)
             self.assertEqual(theme.read_bytes(), original_theme)
 
