@@ -8,6 +8,8 @@ That phrase is the whole install instruction. The agent follows [Install OpenWiz
 
 Using Grok Bot? See [Grok Bot + OpenWiz](grok-bot.md).
 
+Running your factory from one always-on machine? See [Set up your Wiz home](home.md).
+
 **Status:** this is the install for OpenWiz 0.1.1 ("OpenWiz 0.02"), the current release, published 2026-12-01. CloudRoom is optional: setup is done when GitHub's sign-in is verified, and CloudRoom's sign-in too only if you pick CloudRoom. Installing the previous release, OpenWiz 0.1.0? Follow [OpenWiz 0.1.0](#openwiz-010) at the end.
 
 ## Platforms
