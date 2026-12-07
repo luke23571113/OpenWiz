@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import json
 import os
 import sys
@@ -54,22 +55,50 @@ def limits(mode, used):
                  'status': 'available', 'title': 'user' + '@' + 'example.invalid'}]}}
 
 
+def expiring(auth):
+    # Codex 0.174.0 refreshes a ChatGPT login whose access token expires within five minutes.
+    tokens = auth.get('tokens')
+    if not isinstance(tokens, dict):
+        return False
+    try:
+        part = tokens['access_token'].split('.')[1]
+        exp = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)))['exp']
+    except (KeyError, IndexError, ValueError, AttributeError, TypeError):
+        return True
+    return exp <= time.time() + 300
+
+
+def refresh(home):
+    # Like Codex: follow auth.json's link and atomically replace its target with the new tokens.
+    target = os.path.realpath(os.path.join(home, 'auth.json'))
+    tmp = target + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'fake_used': 18, 'tokens': {'access_token': 'replacement-token'}}, f)
+    os.replace(tmp, target)
+    log({'refreshed': True})
+
+
 def main():
     if sys.argv[1:] != ['app-server']:
         log({'argv': sys.argv[1:]})
         return 2
     mode = os.environ.get('FAKE_CODEX_MODE', '')
     home = os.environ.get('CODEX_HOME') or os.path.join(os.environ['HOME'], '.codex')
-    log({'start': True, 'cwd': os.getcwd(), 'home': home})
+    log({'start': True, 'cwd': os.getcwd(), 'home': home,
+         'codex_env': sorted(k for k in os.environ if k.startswith('CODEX_'))})
     os.makedirs(home, exist_ok=True)
-    for name in ('installation_id', 'state_5.sqlite'):
-        with open(os.path.join(home, name), 'w', encoding='utf-8') as f:
+    sqlite_home = os.environ.get('CODEX_SQLITE_HOME') or home
+    os.makedirs(sqlite_home, exist_ok=True)
+    for folder, name in ((home, 'installation_id'), (sqlite_home, 'state_5.sqlite')):
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
             f.write('synthetic startup write\n')
     try:
         with open(os.path.join(home, 'auth.json'), encoding='utf-8') as f:
             auth = json.load(f)
     except FileNotFoundError:
         auth = None
+    except ValueError:
+        auth = 'unusable'
     for line in sys.stdin:
         msg = json.loads(line)
         method = msg.get('method')
@@ -81,9 +110,11 @@ def main():
             send({'id': msg['id'], 'result': {'userAgent': 'fake', 'codexHome': '/home/synthetic/.codex'}})
             send({'method': 'remoteControl/status/changed', 'params': {'serverName': 'mch_synthetic_box'}})
         elif method == 'account/rateLimits/read':
+            if isinstance(auth, dict) and (mode == 'refresh' or expiring(auth)):
+                refresh(home)
             if mode == 'hang':
                 time.sleep(60)
-            elif mode == 'signed-out' or auth is None:
+            elif mode == 'signed-out' or not isinstance(auth, dict):
                 send({'id': msg['id'], 'error': {
                     'code': -32600, 'message': 'codex account authentication required to read rate limits'}})
             elif mode == 'api-key':

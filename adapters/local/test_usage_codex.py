@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import json
 import os
 import runpy
@@ -22,6 +23,11 @@ ERRORS = runpy.run_path(os.path.join(ROOT, 'contracts', 'fixtures', 'settings', 
 TOKEN = 'gh' + 'p_' + 'Synthetic0Usage0Codex' * 2 + '00'
 CODEX = {'accounts': [{'label': 'main', 'harness': 'codex'}]}
 READ_ONLY = ['initialize', 'initialized', 'account/rateLimits/read']
+
+
+def synthetic_jwt(exp):
+    part = base64.urlsafe_b64encode(json.dumps({'exp': exp}).encode()).decode().rstrip('=')
+    return 'eyJhbGciOiJub25lIn0.' + part + '.synthetic'
 
 
 class CodexUsageTests(unittest.TestCase):
@@ -104,6 +110,7 @@ class CodexUsageTests(unittest.TestCase):
             self.methods()
 
     def test_signed_out_is_signed_out_with_no_message(self):
+        os.remove(os.path.join(self.codex_home, 'auth.json'))
         out, _ = self.run_usage(FAKE_CODEX_MODE='signed-out')
         lane = out['lanes'][0]
         self.assertEqual((lane['status'], lane['windows']), ('signed-out', []))
@@ -197,8 +204,7 @@ class CodexUsageTests(unittest.TestCase):
         for mode in ('exit', 'garbage', 'signed-out', ''):
             with self.subTest(mode=mode):
                 out, _ = self.run_usage(FAKE_CODEX_MODE=mode)
-                self.assertEqual(out['lanes'][0]['status'], 'signed-in' if mode == '' else
-                                 'signed-out' if mode == 'signed-out' else 'unavailable')
+                self.assertEqual(out['lanes'][0]['status'], 'signed-in' if mode == '' else 'unavailable')
                 self.assertEqual(self.snapshot(self.home), before)
         homes = [r['home'] for r in self.starts()]
         self.assertEqual(len(homes), 4)
@@ -216,6 +222,90 @@ class CodexUsageTests(unittest.TestCase):
         out, _ = self.run_usage()
         self.assertEqual((out['lanes'][0]['status'], out['lanes'][0].get('reason')), ('unavailable', 'probe-failed'))
         self.assertEqual(self.starts(), [])
+
+    def assert_probe_failed_without_start(self, out, count=1):
+        self.assertEqual([(l['status'], l.get('reason')) for l in out['lanes']],
+                         [('unavailable', 'probe-failed')] * count)
+        self.assertEqual(self.starts(), [])
+
+    def test_r1_probe_never_writes_the_configured_sqlite_home(self):
+        sqlite_home = os.path.join(self.tmp.name, 'sqlite')
+        os.makedirs(sqlite_home)
+        for mode in ('', 'signed-out'):
+            with self.subTest(mode=mode):
+                self.run_usage(FAKE_CODEX_MODE=mode, CODEX_SQLITE_HOME=sqlite_home, CODEX_LOG_DIR=sqlite_home)
+                self.assertEqual(os.listdir(sqlite_home), [])
+        self.assertEqual([r['codex_env'] for r in self.starts()], [['CODEX_HOME'], ['CODEX_HOME']])
+
+    def test_r2_login_due_for_refresh_never_reaches_codex_and_keeps_auth(self):
+        cases = {'expired': {'tokens': {'access_token': synthetic_jwt(int(time.time()) - 60)}},
+                 'due-in-a-minute': {'tokens': {'access_token': synthetic_jwt(int(time.time()) + 60)}},
+                 'no-exp': {'tokens': {'access_token': 'not-a-jwt'}, 'last_refresh': '2020-01-01T00:00:00Z'}}
+        for name, auth in cases.items():
+            with self.subTest(case=name):
+                with open(os.path.join(self.codex_home, 'auth.json'), 'w', encoding='utf-8') as f:
+                    json.dump(dict(auth, fake_used=18), f)
+                before = self.snapshot(self.home)
+                out, _ = self.run_usage()
+                self.assert_probe_failed_without_start(out)
+                self.assertEqual(self.snapshot(self.home), before)
+
+    def test_r2_a_refresh_inside_the_probe_never_replaces_the_account_auth(self):
+        with open(os.path.join(self.codex_home, 'auth.json'), 'w', encoding='utf-8') as f:
+            json.dump({'fake_used': 18, 'tokens': {'access_token': synthetic_jwt(int(time.time()) + 86400)}}, f)
+        before = self.snapshot(self.home)
+        out, _ = self.run_usage(FAKE_CODEX_MODE='refresh')
+        self.assertEqual(out['lanes'][0]['status'], 'signed-in')
+        with open(self.log, encoding='utf-8') as f:
+            self.assertEqual(sum('refreshed' in json.loads(line) for line in f), 1)
+        self.assertEqual(self.snapshot(self.home), before)
+
+    def test_r3_an_alias_of_one_codex_home_is_one_home(self):
+        os.symlink(self.codex_home, os.path.join(self.home, '.codex-link'))
+        outside = os.path.join(self.tmp.name, 'outside')
+        self.write_auth(outside, 60)
+        os.symlink(outside, os.path.join(self.home, '.codex-out'))
+        link = {'label': 'link', 'harness': 'codex', 'profile': {'variable': 'CODEX_HOME', 'folder': '~/.codex-link'}}
+        same = {'label': 'same', 'harness': 'codex', 'profile': {'variable': 'CODEX_HOME', 'folder': '~/.codex'}}
+        out_row = {'label': 'out', 'harness': 'codex', 'profile': {'variable': 'CODEX_HOME', 'folder': '~/.codex-out'}}
+        for accounts, extra in (([{'label': 'main', 'harness': 'codex'}, link], {}),
+                                ([{'label': 'main', 'harness': 'codex'}, same],
+                                 {'CODEX_HOME': os.path.join(self.home, '.codex-link')}),
+                                ([out_row], {})):
+            with self.subTest(accounts=accounts, extra=extra):
+                out, _ = self.run_usage({'accounts': accounts}, **extra)
+                self.assert_probe_failed_without_start(out, len(accounts))
+
+    def test_r4_a_keyring_store_in_any_toml_spelling_fails_closed(self):
+        os.remove(os.path.join(self.codex_home, 'auth.json'))
+        q3 = '"' * 3
+        for config in ('"cli_auth_credentials_store" = "keyring"\n',
+                       "'cli_auth_credentials_store' = 'keyring'\n",
+                       'cli_auth_credentials_store = ' + q3 + 'keyring' + q3 + '\n',
+                       'cli_auth_credentials_store = "auto"\n',
+                       'cli_auth_credentials_store = "file\n',
+                       'model = "synthetic"\n[profiles.alt]\ncli_auth_credentials_store = "keyring"\n'):
+            with self.subTest(config=config):
+                with open(os.path.join(self.codex_home, 'config.toml'), 'w', encoding='utf-8') as f:
+                    f.write(config)
+                out, _ = self.run_usage()
+                self.assert_probe_failed_without_start(out)
+        with open(os.path.join(self.codex_home, 'config.toml'), 'w', encoding='utf-8') as f:
+            f.write('"cli_auth_credentials_store" = "file"\n')
+        out, _ = self.run_usage()
+        self.assertEqual(out['lanes'][0]['status'], 'signed-out')
+
+    def test_r5_an_auth_file_codex_cannot_use_is_probe_failed_never_signed_out(self):
+        for body in (b'{not json', b'[]', b'\xff\xfe'):
+            with self.subTest(body=body):
+                with open(os.path.join(self.codex_home, 'auth.json'), 'wb') as f:
+                    f.write(body)
+                out, _ = self.run_usage()
+                self.assertEqual((out['lanes'][0]['status'], out['lanes'][0].get('reason')),
+                                 ('unavailable', 'probe-failed'))
+        self.write_auth(self.codex_home, 18)
+        out, _ = self.run_usage(FAKE_CODEX_MODE='signed-out')
+        self.assertEqual((out['lanes'][0]['status'], out['lanes'][0].get('reason')), ('unavailable', 'probe-failed'))
 
     def test_usage_check_passes_on_the_fakes(self):
         proc = subprocess.run([sys.executable, '-I', USAGE_CHECK, '--driver', DRIVER], capture_output=True,
