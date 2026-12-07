@@ -857,6 +857,33 @@ class EarlyChannel(Installer):
         self.assertIn('openwiz_early=', section)
         self.assertLess(section.index('openwiz_early='), section.index('"$openwiz_early"'))
 
+    def test_install_guide_matches_inplace_repair_and_remove_beside_folders(self):
+        assets = self.assets()
+        code, installed = self.run_entry('install', '--assets', str(assets), '--target', TARGET,
+                                         '--root', str(self.root))
+        self.assertEqual((code, installed['outcome'], installed['repaired']), (0, 'installed', False), installed)
+        damaged_file = Path(installed['build']) / 'runtime/openwiz-build.txt'
+        damaged_file.write_bytes(damaged_file.read_bytes() + b'corrupted\n')
+        code, status = self.run_entry('status', '--root', str(self.root))
+        self.assertEqual(code, 5, status)
+        self.assertIn('installed asset mismatch', status['reason'])
+        code, repaired = self.run_entry('install', '--assets', str(assets), '--target', TARGET,
+                                        '--root', str(self.root))
+        self.assertEqual((code, repaired['outcome'], repaired['repaired']), (0, 'installed', True), repaired)
+        code, status = self.run_entry('status', '--root', str(self.root))
+        self.assertEqual((code, status['outcome']), (0, 'installed'), status)
+
+        guide = (INSTALL.parents[1] / 'docs/install.md').read_text(encoding='utf-8')
+        recovery = guide.split('## If it is interrupted or fails', 1)[1].split('## Remove it', 1)[0]
+        self.assertNotIn('installing the same release again refuses the same way', recovery)
+        self.assertNotIn('delete only the `<root>/current` link', recovery)
+        self.assertIn('"repaired": true', recovery)
+
+        removal = guide.split('## Remove it', 1)[1].split('## OpenWiz 0.1.0', 1)[0]
+        self.assertIn('`beside`', removal)
+        self.assertIn('`contracts`', removal)
+        self.assertIn('`.claude-plugin`', removal)
+
 
 if __name__ == '__main__':
     unittest.main()
