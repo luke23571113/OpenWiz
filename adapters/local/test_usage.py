@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from datetime import datetime, timezone
 import json
 import os
 import runpy
@@ -21,7 +22,7 @@ with open(SCHEMA_PATH, encoding='utf-8') as _f:
     SCHEMA = json.load(_f)
 ERRORS = runpy.run_path(VALIDATOR_PATH)['errors']
 TOKEN = 'gh' + 'p_' + 'Synthetic0Usage0Test' * 2 + '00'
-FIXED_NOW = 1894276800  # 2030-01-10T12:00:00Z
+FIXED_NOW = int(datetime(2030, 1, 10, 12, 0, 0, tzinfo=timezone.utc).timestamp())
 
 WRAPPED_DRIVER = '''import importlib.machinery, importlib.util, sys
 sys.dont_write_bytecode = True
@@ -277,7 +278,6 @@ class LocalUsageTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(snapshot(self.state_dir), before)
 
-        # Failed read followed by safe retry preserves existing state byte-for-byte.
         code, stdout, stderr = self.run_usage(FAKE_CLAUDE_MODE='stderr-fail:boom\n')
         self.assertEqual((code, stderr), (0, ''))
         self.assertEqual(self.assert_valid_response(stdout)['lanes'][0]['status'], 'unavailable')
@@ -327,7 +327,6 @@ class LocalUsageTests(unittest.TestCase):
                 self.assertTrue(1 <= len(err['error']) <= 300 and '\n' not in err['error'])
                 self.assertTrue(1 <= len(err['next']) <= 300 and '\n' not in err['next'])
                 self.assertNotIn(TOKEN, stdout + stderr)
-        # Extra CLI argument is also refused under D3.
         code, stdout, stderr = self.run_usage(args=('usage', '--extra'))
         self.assertEqual((code, stderr), (1, ''))
         self.assertEqual(set(json.loads(stdout)), {'error', 'next'})
