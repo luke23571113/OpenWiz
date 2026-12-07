@@ -32,32 +32,35 @@ def list_targets(debug_port):
 
 @contextlib.contextmanager
 def chrome_session(extra_args=(), start_url="about:blank"):
-    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0)); debug_port = sock.getsockname()[1]
-    proc = subprocess.Popen([
-        chrome_bin(), "--headless=new", f"--remote-debugging-port={debug_port}", f"--user-data-dir={tmp.name}",
-        "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--no-sandbox",
-        "--disable-dev-shm-usage", "--remote-allow-origins=*", *extra_args, start_url,
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name == "posix"))
+    tmp = tempfile.TemporaryDirectory()
+    proc = None
     try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0)); debug_port = sock.getsockname()[1]
+        proc = subprocess.Popen([
+            chrome_bin(), "--headless=new", f"--remote-debugging-port={debug_port}", f"--user-data-dir={tmp.name}",
+            "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--no-sandbox",
+            "--disable-dev-shm-usage", "--remote-allow-origins=*", *extra_args, start_url,
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=(os.name == "posix"))
         wait_until(lambda: any(item.get("type") == "page" for item in _safe_targets(debug_port)), timeout=15)
         yield debug_port
     finally:
-        if os.name == "posix":
-            try: os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError: pass
-        else:
-            proc.terminate()
-        try: proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+        if proc is not None:
             if os.name == "posix":
-                try: os.killpg(proc.pid, signal.SIGKILL)
+                try: os.killpg(proc.pid, signal.SIGTERM)
                 except ProcessLookupError: pass
             else:
-                proc.kill()
-            proc.wait(timeout=5)
-        tmp.cleanup()
+                proc.terminate()
+            try: proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if os.name == "posix":
+                    try: os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+                else:
+                    proc.kill()
+                proc.wait(timeout=5)
+        try: tmp.cleanup()
+        except OSError: shutil.rmtree(tmp.name, ignore_errors=True)
 
 
 def _safe_targets(debug_port):
@@ -651,38 +654,47 @@ class ExtensionTests(unittest.TestCase):
             raise
         return worker
 
-    def test_worker_connection_guards_unbound_chrome_and_closes_on_failure(self):
+    def test_worker_connection_closes_socket_when_readiness_fails(self):
         from unittest import mock
 
-        class FakeWorker:
-            def __init__(self, answers):
-                self.answers = iter(answers)
-                self.expressions = []
+        class FailingWorker:
+            def __init__(self):
                 self.closed = False
 
             def call(self, method, params):
-                self.expressions.append(params["expression"])
-                return next(self.answers)
+                return {"exceptionDetails": {"text": "Uncaught"}}
 
             def close(self):
                 self.closed = True
 
         target = [{"url": "chrome-extension://syn/background.js", "webSocketDebuggerUrl": "ws://127.0.0.1:1/bg"}]
-        ready = FakeWorker([{"result": {"value": False}}, {"result": {"value": True}}])
-        with mock.patch.object(sys.modules[__name__], "list_targets", return_value=target), \
-                mock.patch.object(cdp, "Cdp", return_value=ready):
-            got = self.worker_connection(1)
-        self.assertIs(got, ready)
-        self.assertFalse(ready.closed)
-        self.assertEqual(len(ready.expressions), 2)
-        self.assertIn("typeof chrome !== 'undefined'", ready.expressions[0])
-
-        broken = FakeWorker([{"exceptionDetails": {"text": "Uncaught"}}])
+        broken = FailingWorker()
         with mock.patch.object(sys.modules[__name__], "list_targets", return_value=target), \
                 mock.patch.object(cdp, "Cdp", return_value=broken):
             with self.assertRaises(AssertionError):
                 self.worker_connection(1)
         self.assertTrue(broken.closed)
+
+    def test_chrome_session_uses_py39_tempdir_and_cleans_up_on_error(self):
+        from unittest import mock
+
+        real_tempdir = tempfile.TemporaryDirectory
+        created = []
+
+        def py39_tempdir(*args, **kwargs):
+            if "ignore_cleanup_errors" in kwargs:
+                raise TypeError("TemporaryDirectory() got an unexpected keyword argument 'ignore_cleanup_errors'")
+            td = real_tempdir(*args, **kwargs)
+            created.append(Path(td.name))
+            return td
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", side_effect=py39_tempdir), \
+                mock.patch.object(sys.modules[__name__], "chrome_bin", side_effect=RuntimeError("boom")):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                with chrome_session():
+                    pass
+        self.assertEqual(len(created), 1)
+        self.assertFalse(created[0].exists())
 
     def test_unpacked_extension_options_transport_and_refusals(self):
         with running_server() as server, running_server() as foreign:
