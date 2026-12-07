@@ -55,8 +55,7 @@ def limits(mode, used):
                  'status': 'available', 'title': 'user' + '@' + 'example.invalid'}]}}
 
 
-def expiring(auth):
-    # Codex 0.174.0 refreshes a ChatGPT login whose access token expires within five minutes.
+def due_for_refresh_within_five_minutes(auth):
     tokens = auth.get('tokens')
     if not isinstance(tokens, dict):
         return False
@@ -68,8 +67,7 @@ def expiring(auth):
     return exp <= time.time() + 300
 
 
-def refresh(home):
-    # Like Codex: follow auth.json's link and atomically replace its target with the new tokens.
+def refresh_through_the_auth_link_like_codex(home):
     target = os.path.realpath(os.path.join(home, 'auth.json'))
     tmp = target + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -110,8 +108,8 @@ def main():
             send({'id': msg['id'], 'result': {'userAgent': 'fake', 'codexHome': '/home/synthetic/.codex'}})
             send({'method': 'remoteControl/status/changed', 'params': {'serverName': 'mch_synthetic_box'}})
         elif method == 'account/rateLimits/read':
-            if isinstance(auth, dict) and (mode == 'refresh' or expiring(auth)):
-                refresh(home)
+            if isinstance(auth, dict) and (mode == 'refresh' or due_for_refresh_within_five_minutes(auth)):
+                refresh_through_the_auth_link_like_codex(home)
             if mode == 'hang':
                 time.sleep(60)
             elif mode == 'signed-out' or not isinstance(auth, dict):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import ctypes, fcntl, importlib.machinery, importlib.util, io, json, os, re, secrets, selectors, shutil, signal, subprocess, sys, time, uuid
-import math, shlex, tempfile
+import math, shlex, stat, tempfile
 from datetime import datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True
@@ -1831,7 +1831,19 @@ USAGE_CODEX_SIGNED_OUT = re.compile(r'codex account authentication required\b')
 USAGE_CODEX_LABELS = {300: '5h', 10080: 'Weekly'}
 
 
-USAGE_CODEX_STORE = re.compile(r'^\s*cli_auth_credentials_store\s*=\s*"?([A-Za-z]*)', re.M)
+USAGE_CODEX_FILE_LIMIT = 1024 * 1024
+USAGE_CODEX_REFRESH_MARGIN = 15 * 60
+
+
+def usage_codex_home_key(path):
+    real = os.path.realpath(path)
+    try:
+        st = os.stat(real)
+    except FileNotFoundError:
+        return ('path', real)
+    except OSError:
+        return None
+    return ('inode', st.st_dev, st.st_ino)
 
 
 def usage_resolve_codex_home(account):
@@ -1839,8 +1851,8 @@ def usage_resolve_codex_home(account):
     if 'profile' not in account:
         existing = os.environ.get('CODEX_HOME')
         if existing:
-            return ('inherit', os.path.normpath(existing)) if os.path.isabs(existing) else ('invalid', None)
-        return ('inherit', os.path.normpath(os.path.join(home, '.codex'))) if os.path.isabs(home) else ('invalid', None)
+            return ('inherit', os.path.realpath(existing)) if os.path.isabs(existing) else ('invalid', None)
+        return ('inherit', os.path.realpath(os.path.join(home, '.codex'))) if os.path.isabs(home) else ('invalid', None)
     prof = account['profile']
     if prof['variable'] != 'CODEX_HOME' or not os.path.isabs(home):
         return 'invalid', None
@@ -1849,22 +1861,89 @@ def usage_resolve_codex_home(account):
     expanded = os.path.normpath(os.path.join(root, prof['folder'][2:]))
     if not expanded.startswith(prefix) or holds_credential(expanded) or holds_credential('CODEX_HOME=' + expanded):
         return 'invalid', None
-    return 'set', expanded
+    real_root = os.path.realpath(root)
+    real_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
+    real = os.path.realpath(expanded)
+    if not real.startswith(real_prefix):
+        return 'invalid', None
+    return 'set', real
+
+
+def usage_codex_read(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('not a file')
+        data = f.read(USAGE_CODEX_FILE_LIMIT + 1)
+    if len(data) > USAGE_CODEX_FILE_LIMIT:
+        raise ValueError('too big')
+    return data
+
+
+def usage_codex_store_is_file(config):
+    if config is None:
+        return True
+    try:
+        import tomllib
+        doc = tomllib.loads(config.decode('utf-8'))
+    except (ImportError, UnicodeDecodeError, ValueError):
+        return False
+
+    def nested(table):
+        return any(k == 'cli_auth_credentials_store' or (isinstance(v, dict) and nested(v))
+                   or (isinstance(v, list) and any(isinstance(i, dict) and nested(i) for i in v))
+                   for k, v in table.items())
+
+    rest = {k: v for k, v in doc.items() if k != 'cli_auth_credentials_store'}
+    return doc.get('cli_auth_credentials_store', 'file') == 'file' and not nested(rest)
+
+
+def usage_codex_jwt_exp(token):
+    import base64
+    try:
+        part = token.split('.')[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4)), object_pairs_hook=unique)
+    except (AttributeError, IndexError, ValueError, TypeError):
+        return None
+    exp = claims.get('exp') if isinstance(claims, dict) else None
+    return exp if type(exp) is int else None
+
+
+def usage_codex_auth_safe_from_refresh(data):
+    try:
+        auth = json.loads(data.decode('utf-8'), object_pairs_hook=unique)
+    except (UnicodeDecodeError, ValueError):
+        return False
+    if not isinstance(auth, dict):
+        return False
+    tokens = auth.get('tokens')
+    if tokens is None:
+        return True
+    if not isinstance(tokens, dict):
+        return False
+    exp = usage_codex_jwt_exp(tokens.get('access_token'))
+    return exp is not None and exp > time.time() + USAGE_CODEX_REFRESH_MARGIN
 
 
 def usage_codex_sandbox(codex_home, sandbox):
-    auth = os.path.join(codex_home, 'auth.json')
-    if os.path.isfile(auth):
-        os.symlink(os.path.realpath(auth), os.path.join(sandbox, 'auth.json'))
-        return True
     try:
-        with open(os.path.join(codex_home, 'config.toml'), encoding='utf-8', errors='replace') as f:
-            store = USAGE_CODEX_STORE.search(f.read(64 * 1024))
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return store is None or store[1] == 'file'
+        config = usage_codex_read(os.path.join(codex_home, 'config.toml'))
+        auth = usage_codex_read(os.path.join(codex_home, 'auth.json'))
+    except (OSError, ValueError):
+        return None
+    if not usage_codex_store_is_file(config):
+        return None
+    if auth is None:
+        return 'empty'
+    if not usage_codex_auth_safe_from_refresh(auth):
+        return None
+    fd = os.open(os.path.join(sandbox, 'auth.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(auth)
+    return 'auth'
 
 
 def usage_run_codex(codex_path, codex_home, timeout):
@@ -1874,11 +1953,13 @@ def usage_run_codex(codex_path, codex_home, timeout):
         try:
             os.mkdir(cwd, 0o700)
             os.mkdir(sandbox, 0o700)
-            if not usage_codex_sandbox(codex_home, sandbox):
+            login = usage_codex_sandbox(codex_home, sandbox)
+            if login is None:
                 return None
+            env = {k: v for k, v in os.environ.items() if not k.startswith('CODEX_')}
+            env['CODEX_HOME'] = sandbox
             proc = subprocess.Popen([codex_path, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL, cwd=cwd, env=dict(os.environ, CODEX_HOME=sandbox),
-                                    start_new_session=True)
+                                    stderr=subprocess.DEVNULL, cwd=cwd, env=env, start_new_session=True)
         except OSError:
             return None
         buf, total = bytearray(), 0
@@ -1924,7 +2005,8 @@ def usage_run_codex(codex_path, codex_home, timeout):
                     return None
                 send('initialized')
                 send('account/rateLimits/read', 2)
-                return answer(2)
+                res = answer(2)
+                return res + (login,) if res else None
         except (OSError, ValueError):
             return None
         finally:
@@ -1981,7 +2063,7 @@ def usage_codex(account, checked_at, now, deadline, resolved, ambiguous):
         windows = usage_codex_windows(res[1])
         if windows:
             return usage_lane(lane, label, src, checked_at, 'signed-in', windows=windows)
-    if res and res[0] == 'error' and USAGE_CODEX_SIGNED_OUT.match(res[1]):
+    if res and res[0] == 'error' and res[2] == 'empty' and USAGE_CODEX_SIGNED_OUT.match(res[1]):
         return usage_lane(lane, label, src, checked_at, 'signed-out')
     return usage_lane(lane, label, src, checked_at, 'unavailable', reason='probe-failed')
 
@@ -1999,9 +2081,11 @@ def usage(accounts):
         if kind != 'invalid':
             counts[key] = counts.get(key, 0) + 1
     codex = {i: usage_resolve_codex_home(a) for i, a in enumerate(accounts) if a['harness'] == 'codex'}
+    codex_keys = {i: usage_codex_home_key(r[1]) if r[0] != 'invalid' else None for i, r in codex.items()}
+    codex = {i: r if codex_keys[i] else ('invalid', None) for i, r in codex.items()}
     codex_counts = {}
-    for kind, key in codex.values():
-        if kind != 'invalid':
+    for key in codex_keys.values():
+        if key:
             codex_counts[key] = codex_counts.get(key, 0) + 1
     lanes = []
     for i, account in enumerate(accounts):
@@ -2015,7 +2099,7 @@ def usage(accounts):
         elif account['harness'] == 'codex':
             r = codex[i]
             lanes.append(probe(account, checked_at, now, deadline, r,
-                               r[0] != 'invalid' and codex_counts.get(r[1], 0) > 1))
+                               r[0] != 'invalid' and codex_counts.get(codex_keys[i], 0) > 1))
         else:
             lanes.append(probe(account, checked_at, now, deadline))
     return {'schema': 'openwiz.usage.v1', 'lanes': lanes}
