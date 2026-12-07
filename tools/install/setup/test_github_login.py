@@ -258,9 +258,32 @@ class SignIn(Recording):
         self.assertEqual(self.sign_ins(), [])
 
     def test_an_environment_token_is_refused_not_used_as_the_browser_login(self):
-        result = self.tool('sign-in', '--yes', env={'GH_TOKEN': 'synthetic-not-a-token'})
-        self.assertEqual(result['code'], 'login_token_environment')
+        secret = 'synthetic-not-a-token'
+        for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'):
+            for args in (('sign-in',), ('sign-in', '--yes')):
+                with self.subTest(variable=name, args=args):
+                    result = self.tool(*args, env={name: secret})
+                    self.assertEqual((result['code'], result['login']), ('login_token_environment', None))
+                    step = result.get('next')
+                    self.assertIsInstance(step, str)
+                    self.assertTrue(step and '\n' not in step, step)
+                    self.assertIn(name, step)
+                    self.assertIn('gh auth login', step)
+                    self.assertIn('unset', step)
+                    self.assertNotIn(secret, step)
+        both = self.tool('sign-in', env={'GH_TOKEN': secret, 'GITHUB_TOKEN': secret})
+        self.assertEqual(both['code'], 'login_token_environment')
+        self.assertIn('GH_TOKEN', both['next'])
+        self.assertIn('GITHUB_TOKEN', both['next'])
+        self.assertNotIn(secret, both['next'])
         self.assertEqual(self.calls(), [])
+        guide = (HERE.parents[2] / 'docs/install.md').read_text(encoding='utf-8')
+        step3 = guide.split('3. **Setup and logins.**', 1)[1].split('\n4. **', 1)[0]
+        self.assertIn('`identity_unreadable`', step3)
+        self.assertIn('`login_token_environment`', step3)
+        self.assertIn('GITHUB_TOKEN', step3)
+        self.assertIn('gh auth login', step3)
+        self.assertIn('unset', step3)
 
     def test_the_selected_repository_access_is_read_back(self):
         self.prepare()

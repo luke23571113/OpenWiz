@@ -14,7 +14,7 @@ Running your factory from one always-on machine? See [Set up your Wiz home](home
 
 ## Platforms
 
-These platform levels apply to OpenWiz 0.2.0.
+These platform levels apply to OpenWiz 0.1.1.
 
 - **Supported.** macOS on Apple silicon and Intel, and Linux on x86_64 and aarch64 with glibc 2.34 or later. The release bar is a clean-machine install and first fleet on both operating systems.
 - **Community.** Windows through WSL uses the corresponding Linux build and requirements. It works for some users. The project does not test WSL.
@@ -78,6 +78,7 @@ The agent runs each command itself and reads its JSON. `<root>` is the install f
    - **CloudRoom,** only if you pick it; otherwise skip this row, and no `cloudroom_*` code `check` prints blocks the install: `runtime/cloudroom/cloudroom.py status` reads whether CloudRoom is installed and signed in; `runtime/cloudroom/cloudroom.py install` shows CloudRoom's published installer and its checksum and waits for your yes; `runtime/cloudroom/cloudroom.py sign-in` opens CloudRoom's own sign-in once, where you sign in yourself. Each takes `--state-dir <state>`. CloudRoom is done when `check` reads `cloudroom_login_verified`.
    - **GitHub:** `runtime/setup/github_login.py sign-in --state-dir <state>` reuses your existing `gh` login, or shows what GitHub's own browser sign-in will do and waits for your yes. You paste no token.
    - **`identity_unreadable`** (for `personal_github`): GitHub's answer could not be read just then. Wait a minute and run `check` again; it usually clears.
+   - **`login_token_environment`** (from `github_login.py sign-in`): `gh` is using an environment token (`GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` or `GH_ENTERPRISE_TOKEN`); OpenWiz needs your own saved `gh` login. Run `gh auth login`, then run OpenWiz with that environment variable unset.
 
 4. **Skills into your agents, then carry on.** Only now, with setup checked and the logins done, it copies OpenWiz's skills from that release's package (the WizSkills release recorded by `wizskills.lock` on `<tag>`) into each agent found on this computer: `~/.claude/skills` (Claude Code), `${CODEX_HOME:-$HOME/.codex}/skills` (Codex), `~/.cursor/skills` (Cursor), `~/.config/opencode/skills` (OpenCode) and `~/.grok/skills` (Grok). A skill of yours with the same name is kept and reported, and the rest install.
 

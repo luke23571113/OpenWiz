@@ -402,6 +402,10 @@ class InstallPhrase(unittest.TestCase):
         first_hour = (ROOT / 'docs/first-hour.md').read_text(encoding='utf-8')
         self.assertIn(f'{SKILL_010}#6-first-fleet', first_hour)
         self.assertIn(f'{SKILL_010}#without-cloudroom', first_hour)
+        self.assertIn('The current release is **OpenWiz 0.1.1**', first_hour)
+        self.assertNotIn('The current release is **OpenWiz 0.1.0**', first_hour)
+        self.assertNotIn('not\nreleased yet', first_hour)
+        self.assertNotIn('not released yet', first_hour)
 
     def test_install_help_names_the_phrase_and_keeps_the_commands(self):
         text = (ROOT / 'tools/install/install').read_text(encoding='utf-8')
