@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 from contextlib import redirect_stderr, redirect_stdout
+import gzip
 import hashlib
 import importlib.util
 from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import socket
 import stat
@@ -44,6 +46,56 @@ class ReadmeTests(unittest.TestCase):
     def test_plain_utf8_readme_accepts_crlf(self):
         readme = 'Driver: synthetic-host\r\nLogin: Café\r\nAbilities: start, stop\r\n'.encode()
         self.assertEqual(fetch.readme_of(readme, 'synthetic-host'), ('Café', ['start', 'stop'], 'start, stop'))
+
+    def test_unicode_formatting_controls_and_line_separators_are_refused(self):
+        dangerous = [
+            '\u202a', '\u202b', '\u202c', '\u202d', '\u202e',
+            '\u2066', '\u2067', '\u2068', '\u2069',
+            '\u200b', '\u200c', '\u200d', '\u200e', '\u200f',
+            '\u061c', '\u00ad', '\u2060', '\ufeff',
+            '\u2028', '\u2029', '\U000e0041',
+        ]
+        template = 'Driver: synthetic-host\nLogin: {}\nAbilities: {}\n'
+        for field in ('Login', 'Abilities'):
+            for character in dangerous:
+                with self.subTest(field=field, code=hex(ord(character))):
+                    value = 'safe' + character + 'text'
+                    login, abilities = (value, 'start') if field == 'Login' else ('local', value)
+                    self.assertIsNone(fetch.readme_of(template.format(login, abilities).encode(), 'synthetic-host'))
+
+    def test_oversized_readme_and_fields_are_refused(self):
+        long_login = ('Driver: synthetic-host\nLogin: ' + 'a' * 250 + '\nAbilities: start\n').encode()
+        self.assertIsNone(fetch.readme_of(long_login, 'synthetic-host'))
+        long_abilities = ('Driver: synthetic-host\nLogin: local\nAbilities: ' + ', '.join(['a'] * 90) + '\n').encode()
+        self.assertIsNone(fetch.readme_of(long_abilities, 'synthetic-host'))
+        many_abilities = ('Driver: synthetic-host\nLogin: local\nAbilities: ' + ', '.join('a%d' % i for i in range(40)) + '\n').encode()
+        self.assertIsNone(fetch.readme_of(many_abilities, 'synthetic-host'))
+        many_lines = ('Driver: synthetic-host\nLogin: local\nAbilities: start\n' + '\n' * 600).encode()
+        self.assertIsNone(fetch.readme_of(many_lines, 'synthetic-host'))
+        huge_readme = ('Driver: synthetic-host\nLogin: local\nAbilities: start\n' + 'x' * (70 * 1024)).encode()
+        self.assertIsNone(fetch.readme_of(huge_readme, 'synthetic-host'))
+
+    def test_show_sanitizes_and_bounds_confirmation_text(self):
+        checked = {
+            'name': 'synthetic-host', 'publisher': 'example-publisher', 'version': '1.2.3',
+            'repository': REPO, 'sha256': 'a' * 64, 'receipt_date': '2030-01-02',
+            'kind': 'verified', 'key_host': None,
+            'login': 'local\u202e\x1b[31m\u2028\ninjected ' + 'L' * 400,
+            'abilities': 'start\u2066\u200b\u2029, ' + 'A' * 400,
+        }
+        with redirect_stderr(StringIO()) as err:
+            fetch.show(checked, False)
+        text = err.getvalue()
+        for bad in ('\u202e', '\x1b', '\u2028', '\u2066', '\u200b', '\u2029'):
+            self.assertNotIn(bad, text)
+        lines = text.splitlines()
+        login_lines = [line for line in lines if line.startswith('Login: ')]
+        ability_lines = [line for line in lines if line.startswith('Abilities: ')]
+        self.assertEqual(len(login_lines), 1)
+        self.assertEqual(len(ability_lines), 1)
+        self.assertLessEqual(len(login_lines[0]), len('Login: ') + 200)
+        self.assertLessEqual(len(ability_lines[0]), len('Abilities: ') + 200)
+        self.assertFalse(any(line.startswith('injected') for line in lines))
 
 
 def sha(data):
@@ -213,18 +265,21 @@ class FetchTests(unittest.TestCase):
     def package(self, case='good'):
         return json.loads((FIXTURES / case / 'package.json').read_text())
 
-    def release(self, name, version, commit, readme=None):
+    def release(self, name, version, commit, readme=None, driver_bytes=None):
         folder = Path(self.tmp.name) / (name + '-' + version)
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)
         manifest = json.loads((FIXTURES / 'good' / 'manifest.json').read_text())
         manifest.update(driver=name, version=version)
         with tarfile.open(FIXTURES / 'good' / 'driver.tar.gz', 'r:gz') as fixture:
-            with tarfile.open(folder / 'driver.tar.gz', 'w:gz', format=tarfile.USTAR_FORMAT) as archive:
+            with tarfile.open(folder / 'driver.tar.gz', 'w:gz', format=tarfile.USTAR_FORMAT,
+                              compresslevel=1) as archive:
                 for entry in manifest['files']:
                     member = fixture.getmember(entry['path'])
                     data = fixture.extractfile(member).read().replace(b'synthetic-host', name.encode())
                     if member.name == 'README.md' and readme is not None:
                         data = readme
+                    if member.name == 'driver' and driver_bytes is not None:
+                        data = driver_bytes
                     entry['sha256'] = sha(data)
                     member.size = len(data)
                     archive.addfile(member, BytesIO(data))
@@ -643,6 +698,85 @@ class FetchTests(unittest.TestCase):
         trust.write_bytes(trust_good)
         trust.chmod(0o600)
         self.assertEqual(fetch.approval_source(self.root, 'synthetic-host'), 'verified')
+
+    def test_staging_uses_isolated_private_temp_home_and_cleans_up(self):
+        log_path = Path(self.tmp.name) / 'stage-homes.jsonl'
+        script = (
+            '#!/usr/bin/env python3\n'
+            'import json, os, stat, sys\n'
+            'home = os.environ.get("HOME", "")\n'
+            'meta = os.lstat(home)\n'
+            'with open(%r, "a") as out:\n'
+            '    out.write(json.dumps({"home": home, "mode": stat.S_IMODE(meta.st_mode), '
+            '"uid": meta.st_uid, "dir": stat.S_ISDIR(meta.st_mode)}) + "\\n")\n'
+            'with open(os.path.join(home, "probe"), "w") as probe:\n'
+            '    probe.write("ok")\n'
+            'if os.path.exists(%r):\n'
+            '    sys.exit(2)\n'
+            'print(json.dumps({"driver": "synthetic-host", "records": ["openwiz:records v1"], '
+            '"can": ["start", "wake", "stop"]}))\n'
+        ) % (str(log_path), str(Path(self.tmp.name) / 'fail-stage'))
+        package, folder = self.release('synthetic-host', '1.5.0', 'a' * 40, driver_bytes=script.encode())
+        self.publish(package, folder)
+        self.assert_ok(self.add(answer='yes'))
+        self.assert_ok(self.add(answer='yes'))
+        (Path(self.tmp.name) / 'fail-stage').write_text('fail')
+        self.assert_refused(self.add(answer='yes'), 'driver version answer failed')
+        records = [json.loads(line) for line in log_path.read_text().splitlines()]
+        self.assertEqual(len(records), 3)
+        shared = {Path('/tmp').resolve(), Path(tempfile.gettempdir()).resolve()}
+        homes = []
+        for record in records:
+            home = Path(record['home'])
+            self.assertNotEqual(record['home'], '/tmp')
+            self.assertNotIn(home.resolve(strict=False), shared)
+            self.assertTrue(record['dir'])
+            self.assertEqual(record['mode'], 0o700)
+            self.assertEqual(record['uid'], os.getuid())
+            self.assertFalse(home.exists())
+            homes.append(record['home'])
+        self.assertEqual(len(set(homes)), 3)
+
+    def test_archive_verification_caps_uncompressed_size_and_rejects_bombs(self):
+        bomb_size = getattr(fetch, 'UNCOMPRESSED_LIMIT', 32 * 1024 * 1024) + 4096
+        raw_bomb = gzip.compress(b'\x00' * bomb_size, compresslevel=1)
+        self.assertLess(len(raw_bomb), fetch.LIMIT)
+        with self.assertRaises(fetch.Malformed):
+            fetch.archive_members(raw_bomb)
+        with self.assertRaises(fetch.Malformed):
+            fetch.archive_members(raw_bomb[:20])
+        package, folder = self.release('synthetic-host', '1.6.0', 'f' * 40, driver_bytes=b'\x00' * bomb_size)
+        self.assertLess((folder / 'driver.tar.gz').stat().st_size, fetch.LIMIT)
+        self.publish(package, folder)
+        self.assert_refused(self.add(answer='yes'), fetch.REASONS['malformed-archive'][0])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_staging_caps_version_output_and_refuses_flood(self):
+        script = (
+            '#!/usr/bin/env python3\n'
+            'import sys\n'
+            'sys.stderr.write("e" * (256 * 1024))\n'
+            'sys.stdout.write(" " * (256 * 1024))\n'
+            'sys.stdout.write(\'{"driver":"synthetic-host","records":["openwiz:records v1"],"can":["start","wake","stop"]}\')\n'
+        ).encode()
+        package, folder = self.release('synthetic-host', '1.7.0', 'c' * 40, driver_bytes=script)
+        self.publish(package, folder)
+        self.assert_refused(self.add(answer='yes'), 'driver version answer')
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_bidi_and_oversized_readme_are_refused_before_confirmation(self):
+        cases = (
+            ('bidi', 'Driver: synthetic-host\nLogin: safe\u202etext\nAbilities: start, wake, stop\n'.encode()),
+            ('oversized-login', ('Driver: synthetic-host\nLogin: ' + 'x' * 250 + '\nAbilities: start, wake, stop\n').encode()),
+        )
+        for index, (label, readme) in enumerate(cases):
+            with self.subTest(case=label):
+                package, folder = self.release('synthetic-host', '1.8.%d' % index, ('%d' % index) * 40, readme=readme)
+                self.publish(package, folder, status='listed')
+                self.assertEqual(self.assert_refused(self.add(), 'README'), '')
+                self.assertEqual(self.calls, [])
+                self.assertEqual(list(self.root.iterdir()), [])
 
 if __name__ == '__main__':
     unittest.main()
