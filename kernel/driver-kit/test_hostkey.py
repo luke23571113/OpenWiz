@@ -595,7 +595,7 @@ class TestRegistry(Base):
         for value in (path, ''):
             for request in (SYN, GOOD):
                 with self.subTest(value=value, host=request['host']):
-                    self.refused(request, 'OPENWIZ_HOSTKEY_TEST_REGISTRY requires OPENWIZ_HOSTKEY_TEST_ORIGIN',
+                    self.refused(request, 'OPENWIZ_HOSTKEY_TEST_ORIGIN is not set, and OPENWIZ_HOSTKEY_TEST_REGISTRY requires it',
                                  OPENWIZ_HOSTKEY_TEST_ORIGIN=None, OPENWIZ_HOSTKEY_TEST_REGISTRY=value,
                                  DEVIN_API_KEY=None, SYNHOST_API_KEY=PRODUCTION)
                     self.assertFalse(os.path.exists(self.log), 'the keychain was read')

@@ -162,7 +162,7 @@ def installed_hosts(kernel, folder=INSTALLED):
 
 
 def test_registry(path, existing, faults=()):
-    bad = Refused('OPENWIZ_HOSTKEY_TEST_REGISTRY is not a valid key-host registry',
+    bad = Refused('host is not usable: OPENWIZ_HOSTKEY_TEST_REGISTRY is not a valid key-host registry',
                   'pass a closed JSON object mapping each host name to origin, variable and keychain')
     if not isinstance(path, str) or not path:
         raise bad
@@ -441,7 +441,8 @@ def run(stdin, environ):
         raise Refused('native TLS loaded before the helper cleared its environment', 'report it to OpenWiz')
     override = test_origin(environ)
     if TEST_REGISTRY in environ and override is None:
-        raise Refused('OPENWIZ_HOSTKEY_TEST_REGISTRY requires OPENWIZ_HOSTKEY_TEST_ORIGIN, so the helper will not run',
+        raise Refused('OPENWIZ_HOSTKEY_TEST_ORIGIN is not set, and OPENWIZ_HOSTKEY_TEST_REGISTRY requires it, '
+                      'so the helper will not run',
                       "unset OPENWIZ_HOSTKEY_TEST_REGISTRY: it is only for the kit's loopback tests")
     hosts = registry()
     approved, faults = installed_hosts(hosts)
