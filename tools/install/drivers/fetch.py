@@ -6,12 +6,14 @@ import fcntl
 import gzip
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import selectors
 import shutil
 import ssl
 import stat
@@ -19,7 +21,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import unicodedata
 import urllib.parse
+import zlib
 
 sys.dont_write_bytecode = True
 
@@ -125,6 +130,12 @@ ASSET_URL = re.compile(
     r'v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)/driver\.tar\.gz$')
 RECEIPT_PATH = re.compile(r'^receipts/[a-z0-9-]+/[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{12}\.txt$')
 LIMIT = 8 * 1024 * 1024
+UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
+VERSION_OUTPUT_LIMIT = 64 * 1024
+README_LIMIT = 64 * 1024
+README_MAX_LINES = 500
+README_FIELD_LIMIT = 200
+README_MAX_ABILITIES = 32
 
 
 class Refused(Exception):
@@ -379,9 +390,12 @@ def safe_name(name):
 
 def archive_members(archive):
     try:
-        raw = gzip.decompress(archive)
-    except OSError as error:
+        with gzip.GzipFile(fileobj=io.BytesIO(archive), mode='rb') as compressed:
+            raw = compressed.read(UNCOMPRESSED_LIMIT + 1)
+    except (OSError, EOFError, zlib.error) as error:
         raise Malformed() from error
+    if len(raw) > UNCOMPRESSED_LIMIT:
+        raise Malformed()
     offset = 0
     found = []
     while raw[offset:offset + 512] != bytes(512):
@@ -441,24 +455,37 @@ def judge(package, manifest, archive, kit_schema):
     return failures, readme
 
 
+def unsafe_display_char(char):
+    category = unicodedata.category(char)
+    return category[0] == 'C' or category in ('Zl', 'Zp')
+
+
+def sanitize_display(text, limit=README_FIELD_LIMIT):
+    return ''.join(char for char in str(text) if not unsafe_display_char(char))[:limit]
+
+
 def readme_of(data, driver):
+    if len(data) > README_LIMIT:
+        return None
     try:
         lines = data.decode('utf-8').replace('\r\n', '\n').split('\n')
     except UnicodeError:
+        return None
+    if len(lines) > README_MAX_LINES:
         return None
     names = [line[len('Driver: '):] for line in lines if line.startswith('Driver: ')]
     logins = [line[len('Login: '):] for line in lines if line.startswith('Login: ')]
     abilities = [line[len('Abilities: '):] for line in lines if line.startswith('Abilities: ')]
     if names != [driver] or len(logins) != 1 or len(abilities) != 1:
         return None
-    if not logins[0].strip() or any(
-            ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f
-            for value in (logins[0], abilities[0]) for char in value):
+    login, ability_text = logins[0], abilities[0]
+    if (not login.strip() or len(login) > README_FIELD_LIMIT or len(ability_text) > README_FIELD_LIMIT
+            or any(unsafe_display_char(char) for value in (login, ability_text) for char in value)):
         return None
-    can = [part.strip() for part in abilities[0].split(',')]
-    if not can or any(not part for part in can):
+    can = [part.strip() for part in ability_text.split(',')]
+    if not can or len(can) > README_MAX_ABILITIES or any(not part for part in can):
         return None
-    return logins[0], can, abilities[0]
+    return login, can, ability_text
 
 
 def tag_commit(client, repository, version):
@@ -538,8 +565,8 @@ def show(checked, ask):
         'Name: ' + checked['name'],
         'Publisher: ' + checked['publisher'],
         'Version: ' + checked['version'],
-        'Login: ' + checked['login'],
-        'Abilities: ' + checked['abilities'],
+        'Login: ' + sanitize_display(checked['login']),
+        'Abilities: ' + sanitize_display(checked['abilities']),
     ])
     if checked['key_host']:
         lines.extend([
@@ -584,14 +611,58 @@ def gate(checked, answer, ask):
 
 
 def spawn(program):
-    return subprocess.run(
-        [str(program), 'version'], cwd=str(program.parent), capture_output=True, timeout=30,
-        stdin=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'HOME': '/tmp'})
+    with tempfile.TemporaryDirectory(prefix='openwiz-driver-home-') as home:
+        os.chmod(home, 0o700)
+        proc = subprocess.Popen(
+            [str(program), 'version'], cwd=str(program.parent),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={'PATH': '/usr/bin:/bin', 'HOME': home, 'TMPDIR': home})
+        deadline = time.monotonic() + 30
+        chunks = []
+        size = 0
+        overflow = False
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                os.set_blocking(proc.stdout.fileno(), False)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(proc.args, 30)
+                    try:
+                        chunk = os.read(proc.stdout.fileno(), VERSION_OUTPUT_LIMIT + 1 - size)
+                    except BlockingIOError:
+                        continue
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size > VERSION_OUTPUT_LIMIT:
+                        overflow = True
+                        proc.kill()
+                        break
+            if overflow:
+                proc.wait(timeout=5)
+                return subprocess.CompletedProcess(proc.args, 1, b'', b'')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(proc.args, 30)
+            returncode = proc.wait(timeout=remaining)
+            return subprocess.CompletedProcess(proc.args, returncode, b''.join(chunks), b'')
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            raise
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 def stage_and_run(kit, checked):
     with tempfile.TemporaryDirectory(prefix='openwiz-driver-') as temporary:
         root = Path(temporary)
+        os.chmod(root, 0o700)
         with ExitStack() as cleanup:
             write_kit(root, kit, kit, cleanup)
             cleanup.pop_all()
