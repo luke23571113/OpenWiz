@@ -658,5 +658,73 @@ Source: synthetic
         self.assertEqual(answer['results']['harness'], 'harness_unreadable')
 
 
+class PackagedStatePath(unittest.TestCase):
+    def test_packaged_store_resolves_its_own_state_root_when_env_is_unset(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            state = base / 'root/state'
+            commit = 'b' * 40
+            setup_dir = state / 'service/builds' / commit / 'runtime/setup'
+            setup_dir.mkdir(parents=True, mode=0o700)
+            (state / 'service/builds' / commit / 'install-manifest.json').write_text('{}\n')
+            (state / 'service/builds' / commit / 'runtime/openwiz-build.txt').write_text(
+                f'openwiz.package.v1\n0.2.0\n{commit}\nsynthetic\n')
+            packaged_store = setup_dir / 'store.py'
+            packaged_store.write_bytes((HERE / 'store.py').read_bytes())
+            home = base / 'empty-home'
+            home.mkdir(mode=0o700)
+            code = ('import importlib.util, sys; '
+                    'spec = importlib.util.spec_from_file_location("pkg_store", sys.argv[1]); '
+                    'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); '
+                    'print(mod.state_path(None))')
+            run = subprocess.run(
+                [sys.executable, '-I', '-B', '-c', code, str(packaged_store)],
+                env={'HOME': str(home), 'PATH': os.environ.get('PATH', '')},
+                capture_output=True, text=True, check=True)
+            self.assertEqual(Path(run.stdout.strip()), state)
+            override = base / 'override-state'
+            run_override = subprocess.run(
+                [sys.executable, '-I', '-B', '-c', code, str(packaged_store)],
+                env={'HOME': str(home), 'OPENWIZ_STATE_DIR': str(override),
+                     'PATH': os.environ.get('PATH', '')},
+                capture_output=True, text=True, check=True)
+            self.assertEqual(Path(run_override.stdout.strip()), override)
+
+    def test_packaged_store_rejects_missing_or_symlinked_markers_and_repo_state(self):
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            commit = 'c' * 40
+            state = base / 'root/state'
+            setup_dir = state / 'service/builds' / commit / 'runtime/setup'
+            setup_dir.mkdir(parents=True, mode=0o700)
+            manifest = state / 'service/builds' / commit / 'install-manifest.json'
+            stamp = state / 'service/builds' / commit / 'runtime/openwiz-build.txt'
+            manifest.write_text('{}\n')
+            stamp.write_text(f'openwiz.package.v1\n0.2.0\n{commit}\nsynthetic\n')
+            script = setup_dir / 'store.py'
+            script.write_text('pass\n')
+            self.assertEqual(setup.store.packaged_state_dir(script), state)
+
+            outside = base / 'outside.json'
+            outside.write_text('{}\n')
+            manifest.unlink()
+            manifest.symlink_to(outside)
+            self.assertIsNone(setup.store.packaged_state_dir(script))
+            manifest.unlink()
+            manifest.write_text('{}\n')
+
+            stamp.unlink()
+            self.assertIsNone(setup.store.packaged_state_dir(script))
+
+            (base / 'repo/.git').mkdir(parents=True, mode=0o700)
+            repo_setup = base / 'repo/state/service/builds' / commit / 'runtime/setup'
+            repo_setup.mkdir(parents=True, mode=0o700)
+            (base / 'repo/state/service/builds' / commit / 'install-manifest.json').write_text('{}\n')
+            (base / 'repo/state/service/builds' / commit / 'runtime/openwiz-build.txt').write_text('openwiz.package.v1\n')
+            repo_script = repo_setup / 'store.py'
+            repo_script.write_text('pass\n')
+            self.assertIsNone(setup.store.packaged_state_dir(repo_script))
+
+
 if __name__ == '__main__':
     unittest.main()
