@@ -657,6 +657,48 @@ Source: synthetic
         answer = self.checked()
         self.assertEqual(answer['results']['harness'], 'harness_unreadable')
 
+    def test_check_with_host_before_prepare_never_mentions_cloudroom(self):
+        for host in ('local', 'boat'):
+            with self.subTest(host=host):
+                self.setUp()
+                done = self.invoke('check', '--host', host)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                answer = json.loads(done.stdout)
+                self.assertEqual(answer['schema'], 'openwiz.setup-check.v1')
+                self.assertEqual(answer.get('host'), host)
+                self.assertEqual(answer['results'], {
+                    'cloudroom': 'cloudroom_not_needed',
+                    'harness': 'harness_unselected',
+                    'personal_github': 'identity_unselected',
+                    'project': 'project_unprepared',
+                    'github_app': 'app_missing',
+                })
+                self.assertEqual(
+                    answer['next']['cloudroom'],
+                    f'None: your agents run on {host}, not CloudRoom, so CloudRoom is not needed.')
+                for component in ('harness', 'personal_github', 'project'):
+                    self.assertIn(f'--host {host}', answer['next'][component])
+                for component, line in answer['next'].items():
+                    if component == 'cloudroom':
+                        continue
+                    self.assertNotRegex(line, r'CloudRoom|cloudroom|room-cli|--answer-thread|--project ')
+
+    def test_check_rejects_invalid_or_mismatched_host(self):
+        for bad in ('cloudroom', 'BAD HOST', 'a' * 41, '-local'):
+            with self.subTest(bad=bad):
+                done = self.invoke('check', f'--host={bad}')
+                self.assertEqual(done.returncode, 5, done.stderr)
+                self.assertEqual(done.stdout, b'')
+        self.prepare_check()
+        self.program('claude', '')
+        same = self.invoke('check', *self.runtime_args, '--openwiz', str(self.openwiz), '--host', 'local')
+        self.assertEqual(same.returncode, 0, same.stderr)
+        for wrong in ('cloud', 'boat'):
+            with self.subTest(wrong=wrong):
+                done = self.invoke('check', *self.runtime_args, '--openwiz', str(self.openwiz), '--host', wrong)
+                self.assertEqual(done.returncode, 5, done.stderr)
+                self.assertEqual(done.stdout, b'')
+
 
 class PackagedStatePath(unittest.TestCase):
     def test_packaged_store_resolves_its_own_state_root_when_env_is_unset(self):
