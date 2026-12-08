@@ -270,10 +270,10 @@ driver `start` harness and model, its status `note`'s `harness` and `model`,
 `writes_as` and its `token`: the `service` that mints it, named by its
 person, and the request's `requester` and `repositories`), or `waits`:
 `models`, `driver` or `roster`, with the `look` line of the last two. `no-roster/case.json` is `{"roster": null, "starts": "today"}`.
-A pick may also carry `full`: the names of the entries whose driver answers
-that start with the full refusal (rule 4), each an entry of the Roster at
-most once. Every other entry answers otherwise, and a failed start there
-stays with that entry. A pick without `full` has no entry answering full;
+A pick may also carry `full`: a list of one or more names of the entries
+whose driver answers that start with the full refusal (rule 4), each an
+entry's Name exactly as the Roster writes it, at most once. Every other
+entry answers otherwise, and a failed start there stays with that entry. A pick without `full` has no entry answering full;
 the cases before it carry none. When every candidate answers full, the pick
 `waits` on `roster` with rule 4's `look` line.
 
