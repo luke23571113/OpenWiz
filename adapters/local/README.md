@@ -89,9 +89,7 @@ Read from `boat prompt --help` at boat CLI **1.0.105** (recorded in [`../boat/fi
 | Models with `low`, `high` (default): `deepseek-flash`, `deepseek-v4-pro` | Matches: `--model <model>` and both levels pass unchanged on start and wake; non-OpenAI (`deepseek-*`) IDs depend on the local Codex provider. |
 | `--fast` (`gpt-6.2-sol`..`gpt-5.5`) and `--ultrafast` (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`) | Not passed: driver v1 has no service-tier field, so runs stay on Codex's default tier. |
 
-```sh
-python3 -I adapters/local/test_builtin_parity.py
-```
+Offline parity proof: `python3 -I adapters/local/test_builtin_parity.py` (uses synthetic fake `claude`, `codex`, and `gh` CLIs against `fixtures/help/`, `../boat/fixtures/prompt-help.txt`, and `../boat/fixtures/prompt-help-1.0.105.txt`).
 
 ## Tests
 
