@@ -257,6 +257,9 @@ class Consumer:
         self.dir.chmod(0o700)
         self.home = self.dir / 'home'
         self.home.mkdir(mode=0o700)
+        hosts = self.home / '.config/gh/hosts.yml'
+        hosts.parent.mkdir(parents=True)
+        hosts.write_text('github.com:\n    user: synthetic-owner\n    oauth_token: %s\n' % PERSONAL)
         self.project = self.dir / 'project'
         shutil.copytree(CONNECT / 'consumer', self.project)
         self.root = self.home / '.local/lib/openwiz'
@@ -323,7 +326,7 @@ class Consumer:
         if getattr(self, 'host', None):
             env['JOURNEY_HOST'] = self.host
         env.update(HOME=str(self.home), PATH='%s:%s:/usr/bin:/bin' % (self.shims, self.gh),
-                   GH_TOKEN=PERSONAL, SYNTHETIC_SCENARIO=str(self.scenario),
+                   SYNTHETIC_SCENARIO=str(self.scenario),
                    SYNTHETIC_CALLS=str(self.calls), JOURNEY_FAKES=str(self.fakes),
                    FAKE_GH_WORLD=str(self.world), JOURNEY_ENGINE_LOG=str(self.engine_log))
         return env
