@@ -73,7 +73,7 @@ jobs:
           rust-version: ${{ env.RUST_VERSION }}
           rust-components: 'rustfmt,clippy'
           node: 'false'
-          wizskills: 'false'
+          wizskills: 'true'
       - if: ${{ !fromJSON(needs.plan.outputs.selection).cache_only }}
         run: cargo fmt --check
       - if: ${{ !fromJSON(needs.plan.outputs.selection).cache_only }}
