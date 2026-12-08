@@ -703,9 +703,8 @@ class Package(unittest.TestCase):
                                                 evidence={'bundled_version': '0.1.1'})
             work, body, remote = pin_gate_bundled_repo(tmp / 'carry', {'contract': 'openwiz.driver-package.v1', 'pins': [pkg]},
                                                        schema_bytes, driver_bytes)
-            old_env = os.environ.get('OPENWIZ_RELEASE_REMOTE')
-            os.environ['OPENWIZ_RELEASE_REMOTE'] = str(remote)
-            try:
+            from unittest.mock import patch
+            with patch.object(candidate, 'remote_url', return_value=str(remote)):
                 self.assertEqual(candidate.pin_reasons(body, work, client=FakePinClient(routes)), [])
                 # 1-byte driver change vs preceding bundled release fails closed.
                 pkg_b, routes_b = synthetic_pin_release('sample-host', '1.0.0', schema_bytes,
@@ -722,11 +721,6 @@ class Package(unittest.TestCase):
                                                           {'contract': 'openwiz.driver-package.v1', 'pins': [pkg_w]},
                                                           schema_bytes, driver_bytes, existing_remote=remote)
                 self.assertEqual(candidate.pin_reasons(body_w, work_w, client=FakePinClient(routes_w)), ['pins_evidence_invalid'])
-            finally:
-                if old_env is None:
-                    os.environ.pop('OPENWIZ_RELEASE_REMOTE', None)
-                else:
-                    os.environ['OPENWIZ_RELEASE_REMOTE'] = old_env
 
 
 def runtime_root(case, root):
@@ -798,9 +792,8 @@ class FakePinClient:
     def get(self, url, kind):
         self.calls.append((url, kind))
         if url not in self.routes:
-            sys.path.insert(0, str(ROOT / 'tools/install/drivers'))
-            import fetch as driver_fetch
-            raise driver_fetch.Refused('synthetic fetch failed', 'retry later')
+            import candidate
+            raise candidate.driver_fetcher().Refused('synthetic fetch failed', 'retry later')
         return self.routes[url]
 
 
@@ -851,8 +844,8 @@ def synthetic_pin_release(driver, version, kit_schema, *, driver_bytes=None, arc
     routes = {
         f'https://api.github.com/repos/{repo}/git/ref/tags/v{version}': json.dumps({'object': {'type': 'commit', 'sha': commit_sha}}).encode(),
         asset_url: archive, base_url + 'manifest.json': manifest, base_url + 'SHA256SUMS': sums,
-        f'https://api.github.com/repos/openwizdev/WizMarket/compare/{market_sha}...main': json.dumps({
-            'status': 'identical', 'merge_base_commit': {'sha': market_sha}}).encode(),
+        'https://api.github.com/repos/openwizdev/WizMarket/git/ref/heads/main': json.dumps({
+            'ref': 'refs/heads/main', 'object': {'type': 'commit', 'sha': market_sha}}).encode(),
         f'https://raw.githubusercontent.com/openwizdev/WizMarket/{market_sha}/listings/{driver}.json': listing_bytes,
         f'https://raw.githubusercontent.com/openwizdev/WizMarket/{market_sha}/{rel_receipt}': receipt_text,
     }
