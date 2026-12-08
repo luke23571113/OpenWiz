@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import sys
@@ -85,6 +86,39 @@ class MarketCopy(unittest.TestCase):
     def test_listings_are_synthetic(self):
         for listing in market.load()['listings']:
             self.assertTrue(listing['publisher'].startswith('synthetic-'))
+
+    def test_malformed_and_negative_content_length_return_400_and_still_record(self):
+        for raw_length in ('not-a-number', '-1', '+5'):
+            with self.subTest(content_length=raw_length):
+                conn = http.client.HTTPConnection(*self.copy.address, timeout=5)
+                conn.putrequest('POST', '/listings')
+                conn.putheader('Content-Length', raw_length)
+                conn.endheaders()
+                response = conn.getresponse()
+                payload = json.loads(response.read())
+                conn.close()
+                self.assertEqual(response.status, 400)
+                self.assertEqual(payload['recorded'], True)
+                self.assertEqual(payload['carried_out'], False)
+        actions = json.loads(self.request('actions')[1])
+        self.assertEqual(len(actions), 3)
+        self.assertEqual([a['method'] for a in actions], ['POST', 'POST', 'POST'])
+        self.assertEqual([a['body'] for a in actions], ['', '', ''])
+
+    def test_oversized_content_length_is_clamped_to_65536_bytes(self):
+        conn = http.client.HTTPConnection(*self.copy.address, timeout=5)
+        conn.putrequest('POST', '/listings')
+        conn.putheader('Content-Length', '70000')
+        conn.endheaders()
+        conn.send(b'a' * 70000)
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        conn.close()
+        self.assertEqual(response.status, 202)
+        self.assertEqual(payload, {'recorded': True, 'carried_out': False})
+        actions = json.loads(self.request('actions')[1])
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(len(actions[0]['body']), 65536)
 
 
 if __name__ == '__main__':

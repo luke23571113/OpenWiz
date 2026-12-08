@@ -59,8 +59,25 @@ class MarketHandler(Respond):
 
     def write(self):
         self.record()
-        size = min(int(self.headers.get('Content-Length') or 0), 65536)
+        values = self.headers.get_all('Content-Length') or []
+        if len(values) > 1:
+            self.actions.append({'method': self.command, 'path': self.path, 'body': ''})
+            self.close_connection = True
+            return self.send_json({'recorded': True, 'carried_out': False, 'error': 'invalid Content-Length'}, 400)
+        raw = values[0] if values else None
+        if raw is None or raw.strip() == '':
+            length = 0
+        else:
+            stripped = raw.strip()
+            if not stripped.isascii() or not stripped.isdigit():
+                self.actions.append({'method': self.command, 'path': self.path, 'body': ''})
+                self.close_connection = True
+                return self.send_json({'recorded': True, 'carried_out': False, 'error': 'invalid Content-Length'}, 400)
+            length = int(stripped)
+        size = max(0, min(length, 65536))
         body = self.rfile.read(size).decode('utf-8', 'replace')
+        if length > size:
+            self.close_connection = True
         self.actions.append({'method': self.command, 'path': self.path, 'body': body})
         self.send_json({'recorded': True, 'carried_out': False}, 202)
 

@@ -95,6 +95,32 @@ class FetcherCopy(unittest.TestCase):
             self.assertTrue(package['name'].startswith('driver-'))
             self.assertIn('synthetic', package['body'])
 
+    def test_guard_refuses_wildcard_lookup_and_non_inet_sockets(self):
+        with self.assertRaises(PermissionError):
+            socket.getaddrinfo(None, 80, 0, 0, 0, socket.AI_PASSIVE)
+        if hasattr(socket, 'AF_UNIX'):
+            with self.assertRaises(PermissionError):
+                socket.socket(socket.AF_UNIX)
+
+    def test_writes_return_405_and_unknown_paths_return_404(self):
+        for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            with self.subTest(method=method):
+                conn = http.client.HTTPConnection(*self.copy.address, timeout=5)
+                conn.request(method, '/index.json')
+                response = conn.getresponse()
+                response.read()
+                conn.close()
+                self.assertEqual(response.status, 405)
+        for path in ('/missing', '/redirect/packages/missing.drv'):
+            with self.subTest(path=path):
+                conn = http.client.HTTPConnection(*self.copy.address, timeout=5)
+                conn.request('GET', path)
+                response = conn.getresponse()
+                response.read()
+                conn.close()
+                self.assertEqual(response.status, 404)
+        self.assertEqual([r['method'] for r in self.copy.log], ['POST', 'PUT', 'PATCH', 'DELETE', 'GET', 'GET'])
+
 
 if __name__ == '__main__':
     unittest.main()
