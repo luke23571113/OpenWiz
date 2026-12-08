@@ -16,7 +16,10 @@ The loop file format is WizLoops', pinned byte for byte from
 - [`wizloops-cloudroom.v1.md`](wizloops-cloudroom.v1.md), the Cloudroom
   adapter rules;
 - [`fixtures/wizloops/`](fixtures/wizloops/), the format's fixtures, with
-  the [pin record](fixtures/wizloops/README.md).
+  the [pin record](fixtures/wizloops/README.md);
+- [`wizloops-github-actions.v1.md`](wizloops-github-actions.v1.md), the GitHub
+  Actions runner rules, with its fixtures in
+  [`fixtures/wizloops/github-actions/`](fixtures/wizloops/github-actions/).
 
 Where this contract and the pinned format or adapter rules differ, the pinned
 files hold. This contract adds only what WizLoops leaves to OpenWiz: the
@@ -128,6 +131,46 @@ openwiz loop plan <path>... --runner t3 --context <file> [--json]
     caller's current UTC time.
   - Unknown top-level keys or invalid field types fail closed (exit 1,
     `read_failed`).
+
+### GitHub Actions runner (`--runner github-actions`, LR7 #3510)
+
+Follows the pinned [`wizloops-github-actions.v1.md`](wizloops-github-actions.v1.md)
+rules (`openwizdev/WizLoops` commit `16482007286b6bc34697fc380130d834f4731f79`).
+
+```text
+openwiz loop plan <path>... --runner github-actions --repo-dir <dir> [--starter <starter>] [--utc] [--harnesses <file>] [--json]
+openwiz loop apply <id> --runner github-actions --repo-dir <dir> [--from <path>] [--starter <starter>] [--utc] [--harnesses <file>] [--json]
+openwiz loop export --runner github-actions --repo-dir <dir> [--out <dir>] [--harnesses <file>] [--json]
+```
+
+- **Runner and checkout.** `--runner github-actions` requires `--repo-dir <dir>`
+  (the local repository checkout holding the loop files and
+  `.github/workflows/`). Omitting `--repo-dir`, combining `--runner github-actions`
+  with Cloudroom-only flags (`--project`, `--adopt`), or passing `--repo-dir`,
+  `--starter`, `--utc`, or `--harnesses` without `--runner github-actions` is a
+  usage error (exit 2, reads nothing).
+- **`--starter <starter>`** names `harness:<name>` explicitly (no default).
+  Omitting `--starter`, passing `t3`, or naming an unknown harness refuses the
+  file with `actions-starter` (exit 5).
+- **`--utc`** explicitly accepts running a non-UTC cron in UTC and records
+  `trigger.timezone: runs in UTC, not <zone>` in `differences`.
+- **`--harnesses <file>`** points to a JSON object mapping harness names to
+  `{"command": [...], "login": [...], "agent": {"provider", "model", "reasoning"}}`.
+  When omitted, OpenWiz reads `<repo-dir>/.openwiz/harnesses.json` if present
+  and otherwise uses an empty harness map (failing closed).
+- **Local writes only.** `apply` reads `.github/workflows/` before writing,
+  writes only `.github/workflows/wizloop-<id>.yml` atomically (never through a
+  symlink, never committing or pushing, never writing secret values, leaving
+  unrelated workflows byte-identical), and reads back to confirm unchanged bytes.
+- **Export.** Reads each marked workflow in `.github/workflows/`, verifies that
+  re-planning its `WIZLOOP_FILE` with its `WIZLOOP_STARTER` produces the exact
+  workflow bytes, and writes `<id>.md` (and its check script when present) under
+  `--out` without overwriting differing files (`export-exists`).
+- **JSON reports.** With `--json`, `plan`, `apply`, and `export` print
+  `openwiz.loop-github-actions-plan.v1` (`github_actions_plan_report`),
+  `openwiz.loop-github-actions-apply.v1` (`github_actions_apply_report`), and
+  `openwiz.loop-github-actions-export.v1` (`github_actions_export_report`) in
+  [`loop-cli.v1.schema.json`](loop-cli.v1.schema.json).
 
 ## Results
 
