@@ -184,7 +184,7 @@ class PathPlanTests(unittest.TestCase):
 
     def test_mapped_family_files_keep_every_ci_test_that_names_them(self):
         planner = load_planner()
-        consumers = ci_test_references()
+        consumers = paths_named_by_each_suites_ci_tests()
         checked = 0
         for path in tracked(*FAMILIES):
             selected = planner.scoped_suites([path])
@@ -269,6 +269,7 @@ class PathPlanTests(unittest.TestCase):
 def load_planner():
     spec = importlib.util.spec_from_file_location("plan_paths_under_test", PLANNER)
     module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
     spec.loader.exec_module(module)
     return module
 
@@ -281,8 +282,7 @@ def tracked(*prefixes):
 PATH_TOKEN = re.compile(r"[\w.-]+(?:/[\w.-]+)+")
 
 
-def ci_test_references():
-    """Suite -> every repository path written in a test file CI runs for that suite."""
+def paths_named_by_each_suites_ci_tests():
     runs, suite = {}, None
     for line in WORKFLOW.read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("- name:"):
