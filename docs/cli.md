@@ -77,3 +77,10 @@ against `.openwiz/usage/history.v1.jsonl` (see the
 The command exits 0 on a usage report, 3 when `.openwiz/settings.json` is
 missing, 2 for invalid arguments and 1 for unreadable or invalid settings or
 history or a failed write.
+
+## `openwiz loop new`
+
+Run `openwiz loop new "<description>" [--id <id>] [--name <name>] [--out <path>] [--timezone <zone>] [--cron <expr>] [--project <project>] [--runner github-actions --repo-dir <dir> [--starter <starter>] [--utc] [--harnesses <file>]] [--yes] [--json]`
+to turn a plain-words schedule description (for example, `"every morning at 8, summarize what merged overnight"`) into a valid WizLoops Markdown file and show the exact plan.
+
+Without `--yes`, `openwiz loop new` writes nothing and applies nothing. With `--yes`, it writes the new loop file without overwriting an existing file (exiting 5 if the target already exists) and applies it when a host (`--project` or `--runner github-actions --repo-dir`) is given. Default loops such as `loops/fleet-wake.md` are ordinary files in your project that you can edit, replace, or turn off; updates and reinstalls keep edited loop files unchanged.

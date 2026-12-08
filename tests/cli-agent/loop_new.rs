@@ -12,8 +12,11 @@ fn run_in(root: &Path, bin: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(fixture_cli());
     cmd.args(args)
         .current_dir(root)
-        .env("PATH", bin)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", root)
+        .env("TMPDIR", root.join("tmp"))
         .env("OPENWIZ_STATE_DIR", root.join("state"))
+        .env("OPENWIZ_FIXTURE_PROGRAM", bin.join("room-cli"))
         .stdin(Stdio::null());
     cmd.output().unwrap()
 }
@@ -25,9 +28,9 @@ fn setup_fake_room(sandbox: &Sandbox, before: Value, after: Value) -> (PathBuf, 
         json!({
             "synthetic_assumptions": ["UL1 synthetic loop host"],
             "responses": [
-                {"argv": ["loop", "list", "--json"], "exit_code": 0, "stdout": items.to_string(), "stderr": ""},
-                {"argv": ["loop", "create"], "exit_code": 0, "stdout": "{\"id\":\"loop_syn_1\"}\n", "stderr": ""},
-                {"argv": ["loop", "update"], "exit_code": 0, "stdout": "{\"id\":\"loop_syn_1\"}\n", "stderr": ""}
+                {"argv": ["loop", "list", "--json"], "exit_code": 0, "stdout": json!({"automations": items}).to_string(), "stderr": ""},
+                {"any_loop_write": "create", "stdout": "Synthetic loop created\n"},
+                {"any_loop_write": "update", "stdout": "Synthetic loop updated\n"}
             ]
         })
         .to_string()
@@ -40,8 +43,11 @@ fn setup_fake_room(sandbox: &Sandbox, before: Value, after: Value) -> (PathBuf, 
     )
     .unwrap();
     let _ = fs::remove_file(bin.join("fake-room-cli"));
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-room-cli"), bin.join("fake-room-cli"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_fake-room-cli"),
+        bin.join("fake-room-cli"),
+    )
+    .unwrap();
     fs::remove_file(bin.join("room-cli")).unwrap();
     let after_path = root.join("after.json");
     place::place_script(
@@ -64,29 +70,51 @@ fn fleet_wake_loop_file_validates_and_edited_cadence_updates_fake_host_schedule(
     assert!(source.is_file(), "missing loops/fleet-wake.md");
     let original = fs::read_to_string(&source).unwrap();
 
+    let live_item = |cron: &str, body: &str| {
+        json!({
+            "id": "loop_syn_1",
+            "project_id": PROJECT,
+            "session_id": "thr_syn_0001",
+            "name": "Fleet wake-up [wizloop:fleet-wake]",
+            "cron": cron,
+            "timezone": "UTC",
+            "run_at": null,
+            "webhook": false,
+            "new_thread": true,
+            "script": null,
+            "agent": null,
+            "secrets": [],
+            "priority": 2,
+            "prompt": body,
+            "enabled": true,
+            "last_error": null,
+            "last_run_at": null,
+            "next_run_at": null,
+            "runs": 0
+        })
+    };
+    let prompt_body = original.split("---\n").nth(2).unwrap();
     let sandbox = Sandbox::new();
     let (root, bin) = setup_fake_room(
         &sandbox,
         json!([]),
-        json!([{
-            "id": "loop_syn_1",
-            "projectId": PROJECT,
-            "name": "Fleet wake-up [wizloop:fleet-wake]",
-            "prompt": original.split("---\n").nth(2).unwrap(),
-            "cronExpression": "*/10 * * * *",
-            "timezone": "UTC",
-            "newThread": true,
-            "priority": 2,
-            "secretsMode": "none",
-            "status": "active"
-        }]),
+        json!([live_item("*/15 * * * *", prompt_body)]),
     );
     fs::create_dir_all(root.join("loops")).unwrap();
     let project_loop = root.join("loops/fleet-wake.md");
     fs::write(&project_loop, &original).unwrap();
 
-    let val = run_in(&root, &bin, &["loop", "validate", "loops/fleet-wake.md", "--json"]);
-    assert_eq!(val.status.code(), Some(0), "{}", String::from_utf8_lossy(&val.stderr));
+    let val = run_in(
+        &root,
+        &bin,
+        &["loop", "validate", "loops/fleet-wake.md", "--json"],
+    );
+    assert_eq!(
+        val.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&val.stderr)
+    );
 
     let applied = run_in(
         &root,
@@ -111,38 +139,15 @@ fn fleet_wake_loop_file_validates_and_edited_cadence_updates_fake_host_schedule(
     let doc: Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(doc["outcome"], "created");
     let writes = fs::read_to_string(bin.join("loop-writes.log")).unwrap();
-    assert!(writes.contains("*/10 * * * *"), "{writes}");
+    assert!(writes.contains("*/15 * * * *"), "{writes}");
 
-    let edited = original.replace("*/10 * * * *", "*/30 * * * *");
+    let edited = original.replace("*/15 * * * *", "*/30 * * * *");
     fs::write(&project_loop, &edited).unwrap();
     let sandbox2 = Sandbox::new();
-    let prompt_body = original.split("---\n").nth(2).unwrap();
     let (root2, bin2) = setup_fake_room(
         &sandbox2,
-        json!([{
-            "id": "loop_syn_1",
-            "projectId": PROJECT,
-            "name": "Fleet wake-up [wizloop:fleet-wake]",
-            "prompt": prompt_body,
-            "cronExpression": "*/10 * * * *",
-            "timezone": "UTC",
-            "newThread": true,
-            "priority": 2,
-            "secretsMode": "none",
-            "status": "active"
-        }]),
-        json!([{
-            "id": "loop_syn_1",
-            "projectId": PROJECT,
-            "name": "Fleet wake-up [wizloop:fleet-wake]",
-            "prompt": prompt_body,
-            "cronExpression": "*/30 * * * *",
-            "timezone": "UTC",
-            "newThread": true,
-            "priority": 2,
-            "secretsMode": "none",
-            "status": "active"
-        }]),
+        json!([live_item("*/15 * * * *", prompt_body)]),
+        json!([live_item("*/30 * * * *", prompt_body)]),
     );
     fs::create_dir_all(root2.join("loops")).unwrap();
     fs::write(root2.join("loops/fleet-wake.md"), &edited).unwrap();
@@ -185,7 +190,7 @@ fn loop_new_plans_without_writing_and_applies_only_with_yes() {
         &harnesses,
         json!({
             "synthetic": {
-                "command": "syn-agent --prompt",
+                "command": ["syn-agent", "--prompt"],
                 "login": [],
                 "agent": {"provider": "syn-provider", "model": "syn-model", "reasoning": "medium"}
             }
@@ -226,9 +231,22 @@ fn loop_new_plans_without_writing_and_applies_only_with_yes() {
     assert_eq!(doc["id"], "morning-summary");
     assert_eq!(doc["written"], false);
     assert_eq!(doc["applied"], false);
-    assert!(doc["loop_file"].as_str().unwrap().contains("\"cron\":\"0 8 * * *\"") || doc["loop_file"].as_str().unwrap().contains("\"cron\": \"0 8 * * *\""));
+    assert!(
+        doc["loop_file"]
+            .as_str()
+            .unwrap()
+            .contains("\"cron\":\"0 8 * * *\"")
+            || doc["loop_file"]
+                .as_str()
+                .unwrap()
+                .contains("\"cron\": \"0 8 * * *\"")
+    );
     assert!(!root.join("loops/morning-summary.md").exists());
-    assert!(!root.join(".github/workflows/wizloop-morning-summary.yml").exists());
+    assert!(
+        !root
+            .join(".github/workflows/wizloop-morning-summary.yml")
+            .exists()
+    );
 
     let yes = run_in(
         &root,
@@ -262,13 +280,20 @@ fn loop_new_plans_without_writing_and_applies_only_with_yes() {
     assert_eq!(doc2["written"], true);
     assert_eq!(doc2["applied"], true);
     assert!(root.join("loops/morning-summary.md").is_file());
-    assert!(root.join(".github/workflows/wizloop-morning-summary.yml").is_file());
+    assert!(
+        root.join(".github/workflows/wizloop-morning-summary.yml")
+            .is_file()
+    );
     assert_eq!(
         fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap(),
         "name: CI\n"
     );
 
-    let val = run_in(&root, &bin, &["loop", "validate", "loops/morning-summary.md", "--json"]);
+    let val = run_in(
+        &root,
+        &bin,
+        &["loop", "validate", "loops/morning-summary.md", "--json"],
+    );
     assert_eq!(val.status.code(), Some(0));
 
     let dup = run_in(
@@ -301,26 +326,57 @@ fn loop_new_failure_paths_preserve_files_and_allow_safe_retry() {
     fs::create_dir_all(&loops_dir).unwrap();
     fs::write(loops_dir.join("keep.md"), "existing\n").unwrap();
 
-    let bad = run_in(&root, &bin, &["loop", "new", "no schedule words here", "--json"]);
+    let bad = run_in(
+        &root,
+        &bin,
+        &["loop", "new", "no schedule words here", "--json"],
+    );
     assert_eq!(bad.status.code(), Some(2));
 
     fs::set_permissions(&loops_dir, fs::Permissions::from_mode(0o500)).unwrap();
     let ro = run_in(
         &root,
         &bin,
-        &["loop", "new", "every 15 minutes, check queue", "--id", "queue-check", "--yes", "--json"],
+        &[
+            "loop",
+            "new",
+            "every 15 minutes, check queue",
+            "--id",
+            "queue-check",
+            "--yes",
+            "--json",
+        ],
     );
     fs::set_permissions(&loops_dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(ro.status.code(), Some(1));
-    assert_eq!(fs::read_to_string(loops_dir.join("keep.md")).unwrap(), "existing\n");
+    assert_eq!(
+        fs::read_to_string(loops_dir.join("keep.md")).unwrap(),
+        "existing\n"
+    );
     assert!(!loops_dir.join("queue-check.md").exists());
 
     let retry = run_in(
         &root,
         &bin,
-        &["loop", "new", "every 15 minutes, check queue", "--id", "queue-check", "--yes", "--json"],
+        &[
+            "loop",
+            "new",
+            "every 15 minutes, check queue",
+            "--id",
+            "queue-check",
+            "--yes",
+            "--json",
+        ],
     );
-    assert_eq!(retry.status.code(), Some(0), "{}", String::from_utf8_lossy(&retry.stderr));
+    assert_eq!(
+        retry.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
     assert!(loops_dir.join("queue-check.md").is_file());
-    assert_eq!(fs::read_to_string(loops_dir.join("keep.md")).unwrap(), "existing\n");
+    assert_eq!(
+        fs::read_to_string(loops_dir.join("keep.md")).unwrap(),
+        "existing\n"
+    );
 }

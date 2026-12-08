@@ -525,6 +525,32 @@ class LinuxArm(Bundles):
         contract = (ROOT / 'contracts/install.v1.md').read_text()
         self.assertIn(f'`{self.ARM}`', contract)
 
+    def test_project_loops_install_creates_fleet_wake_and_keeps_edited_files_on_reinstall(self):
+        spec = importlib.util.spec_from_file_location('installer_loops', HERE / 'install.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        project = self.root / 'project'
+        project.mkdir(parents=True, mode=0o700)
+        first = installer.install_project_loops(project, ROOT / 'loops')
+        self.assertEqual(first, {'created': ['loops/fleet-wake.md'], 'unchanged': [], 'kept': []})
+        wake = project / 'loops/fleet-wake.md'
+        self.assertEqual(wake.read_bytes(), (ROOT / 'loops/fleet-wake.md').read_bytes())
+
+        second = installer.install_project_loops(project, ROOT / 'loops')
+        self.assertEqual(second, {'created': [], 'unchanged': ['loops/fleet-wake.md'], 'kept': []})
+
+        edited = wake.read_text(encoding='utf-8').replace('*/15 * * * *', '*/30 * * * *')
+        wake.write_text(edited, encoding='utf-8')
+        third = installer.install_project_loops(project, ROOT / 'loops')
+        self.assertEqual(third, {'created': [], 'unchanged': [], 'kept': ['loops/fleet-wake.md']})
+        self.assertEqual(wake.read_text(encoding='utf-8'), edited)
+
+        link_project = self.root / 'link-project'
+        (link_project / 'loops').mkdir(parents=True, mode=0o700)
+        os.symlink(wake, link_project / 'loops/fleet-wake.md')
+        with self.assertRaises(installer.Refused):
+            installer.install_project_loops(link_project, ROOT / 'loops')
+
 
 def run_parallel():
     groups = ('Install', 'HarnessSkills', 'InstalledCommand', 'LinuxArm')
