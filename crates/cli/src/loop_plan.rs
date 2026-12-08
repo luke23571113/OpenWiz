@@ -12,8 +12,8 @@ use openwiz_adapter_cloudroom::source::CloudRoomSource;
 use openwiz_core::loops::actions;
 use openwiz_core::loops::marker::split_marker;
 use openwiz_core::loops::t3::{
-    self, T3Agent, T3ApplyingThread, T3Check, T3Context, T3ExistingTask, T3LoopInput, T3ParamValue,
-    T3PlanOutcome, T3Schedule, T3Secrets, T3ThreadKind, T3Trigger,
+    self, T3Action, T3Agent, T3ApplyingThread, T3Check, T3Context, T3ExistingTask, T3LoopInput,
+    T3ParamValue, T3PlanOutcome, T3Schedule, T3Secrets, T3ThreadKind, T3Trigger,
 };
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
@@ -1003,7 +1003,7 @@ pub fn run_t3(args: &Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             T3PlanOutcome::Create(task) => json!({
                 "file": file_display,
                 "id": input.id,
-                "action": "create",
+                "action": T3Action::Create,
                 "schedule_task": serde_json::to_value(task).expect("serialize create"),
                 "unchanged": Value::Null,
                 "refusals": [],
@@ -1012,7 +1012,7 @@ pub fn run_t3(args: &Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             T3PlanOutcome::Update(task) => json!({
                 "file": file_display,
                 "id": input.id,
-                "action": "update",
+                "action": T3Action::Update,
                 "schedule_task": serde_json::to_value(task).expect("serialize update"),
                 "unchanged": Value::Null,
                 "refusals": [],
@@ -1021,7 +1021,7 @@ pub fn run_t3(args: &Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
             T3PlanOutcome::Unchanged(task_id) => json!({
                 "file": file_display,
                 "id": input.id,
-                "action": "unchanged",
+                "action": T3Action::Unchanged,
                 "schedule_task": Value::Null,
                 "unchanged": task_id,
                 "refusals": [],
@@ -1043,7 +1043,7 @@ pub fn run_t3(args: &Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i3
                 json!({
                     "file": file_display,
                     "id": input.id,
-                    "action": "refused",
+                    "action": T3Action::Refused,
                     "schedule_task": Value::Null,
                     "unchanged": Value::Null,
                     "refusals": list,
@@ -1092,38 +1092,27 @@ fn t3_text(report: &Value) -> String {
     let mut out = String::new();
     for item in report["items"].as_array().into_iter().flatten() {
         let file = esc(item["file"].as_str().unwrap_or_default());
-        let action = item["action"].as_str().unwrap_or_default();
-        match action {
-            "unchanged" => {
-                let id = esc(item["unchanged"].as_str().unwrap_or_default());
-                out.push_str(&format!("{file}: no change to {id}\n"));
+        let action = esc(item["action"].as_str().unwrap_or_default());
+        if let Some(id) = item["unchanged"].as_str() {
+            out.push_str(&format!("{file}: no change to {}\n", esc(id)));
+        } else if item["schedule_task"].is_object() {
+            if let Some(id) = item["schedule_task"]["scheduledTaskId"].as_str() {
+                out.push_str(&format!("{file}: {action} {}\n", esc(id)));
+            } else {
+                out.push_str(&format!("{file}: {action}\n"));
             }
-            "update" => {
-                let id = esc(item["schedule_task"]["scheduledTaskId"]
-                    .as_str()
-                    .unwrap_or_default());
-                out.push_str(&format!("{file}: update {id}\n"));
+            out.push_str(&format!(
+                "  schedule_task: {}\n",
+                block(&item["schedule_task"].to_string())
+            ));
+        } else {
+            out.push_str(&format!("{file}: refused\n"));
+            for r in item["refusals"].as_array().into_iter().flatten() {
                 out.push_str(&format!(
-                    "  schedule_task: {}\n",
-                    block(&item["schedule_task"].to_string())
+                    "{file}: {}: {}\n",
+                    esc(r["field"].as_str().unwrap_or_default()),
+                    esc(r["message"].as_str().unwrap_or_default()),
                 ));
-            }
-            "create" => {
-                out.push_str(&format!("{file}: create\n"));
-                out.push_str(&format!(
-                    "  schedule_task: {}\n",
-                    block(&item["schedule_task"].to_string())
-                ));
-            }
-            _ => {
-                out.push_str(&format!("{file}: refused\n"));
-                for r in item["refusals"].as_array().into_iter().flatten() {
-                    out.push_str(&format!(
-                        "{file}: {}: {}\n",
-                        esc(r["field"].as_str().unwrap_or_default()),
-                        esc(r["message"].as_str().unwrap_or_default()),
-                    ));
-                }
             }
         }
         for note in item["notes"].as_array().into_iter().flatten() {

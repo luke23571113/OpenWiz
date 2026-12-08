@@ -152,6 +152,21 @@ pub struct T3ScheduleTaskUpdate {
     pub schedule: Option<T3Schedule>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum T3Action {
+    Create,
+    Update,
+    Unchanged,
+    Refused,
+}
+
+impl T3Action {
+    pub fn word(self) -> String {
+        format!("{self:?}").to_ascii_lowercase()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum T3PlanOutcome {
     Create(T3ScheduleTaskCreate),
