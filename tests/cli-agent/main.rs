@@ -34,6 +34,7 @@ mod models;
 mod models_contract;
 mod models_forms;
 mod models_local;
+mod models_settings;
 mod process;
 mod results;
 mod review;
