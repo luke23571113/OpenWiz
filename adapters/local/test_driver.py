@@ -17,6 +17,9 @@ import unittest
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'kernel', 'driver-kit'))
+from adapter_tests import alive, read
+sys.path.pop(0)
 DRIVER = os.path.join(HERE, 'driver')
 KIT = os.path.join(HERE, '..', '..', 'kernel', 'driver-kit')
 sys.path.insert(0, KIT)
@@ -98,19 +101,6 @@ if os.environ.get('FAKE_RESUME_LOCK'):
     t.subprocess.Popen = check_resume_lock
 t.main()
 '''
-
-
-def alive(pid):
-    try:
-        with open('/proc/%d/stat' % pid) as f:
-            return f.read().rpartition(')')[2].split()[0] != 'Z'
-    except OSError:
-        return False
-
-
-def read(path):
-    with open(path) as f:
-        return f.read()
 
 
 HANDS_OFF_AS_IT_EXITS = """#!%s
