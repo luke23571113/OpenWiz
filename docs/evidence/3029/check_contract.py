@@ -15,6 +15,8 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else 'origin/main'
 NEXT = 'this host is full: start on the next host, or wait for a free place'
 EXAMPLE = {'error': 'local is full: 2 of 2 agents are running', 'next': NEXT}
 problems = []
+if BASE.startswith('-'):
+    sys.exit('check_contract.py: the base ref may not start with -')
 
 
 def need(ok, why):
