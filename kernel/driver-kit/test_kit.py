@@ -1738,6 +1738,207 @@ class Kit(unittest.TestCase):
         self.assertEqual(out[1], 'fail start: its start output held a credential, which the kit does not show')
         self.assertNotIn(TOKEN, '\n'.join(out) + err)
 
+    def standalone_key_driver(self, name, host='examplehost', variable='EXAMPLEHOST_API_KEY',
+                              keychain='openwiz-examplehost', origin='https://api.examplehost.example',
+                              effort=False, mutate=None, write_entry=True):
+        folder = os.path.join(self.folder, name)
+        os.makedirs(folder, exist_ok=True)
+        src_dir = os.path.join(FIXTURES, 'effort-key-host' if effort else 'key-host')
+        with open(os.path.join(src_dir, 'driver')) as f:
+            code = f.read()
+        code = code.replace(
+            "os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..')",
+            repr(os.path.abspath(os.path.join(HERE, '..', '..'))),
+        ).replace(
+            "os.path.dirname(os.path.abspath(__file__))",
+            repr(os.path.abspath(src_dir)),
+        ).replace("HOST = 'devin'", "HOST = %r" % host).replace(
+            "k = load('keyhost', '..', 'key-host', 'driver')",
+            "k = load('keyhost', '..', 'key-host', 'driver')\nk.HOST = %r" % host,
+        )
+        if mutate:
+            code = mutate(code)
+        driver = os.path.join(folder, 'driver')
+        with open(driver, 'w') as f:
+            f.write(code)
+        os.chmod(driver, 0o700)
+        readme = ('# Standalone %s driver\n\nLogin: held by %s\n' % (host, host)
+                  + ('Effort: passed as the `effort` field of the start request\n' if effort else '')
+                  + '\nThe key is your `%s`, or the keychain entry `%s`; the driver never sees it.\n'
+                  % (variable, keychain))
+        with open(os.path.join(folder, 'README.md'), 'w') as f:
+            f.write(readme)
+        entry = os.path.join(folder, 'key-host.json')
+        if write_entry:
+            with open(entry, 'w') as f:
+                json.dump({host: {'origin': origin, 'variable': variable, 'keychain': keychain}}, f)
+        return driver, entry
+
+    def test_key_host_option_passes_fixture_driver_from_own_entry_file(self):
+        kit = module(os.path.join(HERE, 'kit.py'))
+        driver, entry = self.standalone_key_driver('own-repo')
+        rel_entry = os.path.relpath(entry, os.path.join(HERE, '..', '..'))
+        want_token = ('pass token: no login or token passed through the driver, and on start, wake and stop the '
+                      'examplehost key reached its host only from the key helper, in its header')
+        for label, arg in (('absolute', entry), ('relative', rel_entry)):
+            with self.subTest(label):
+                self.tearDown()
+                self.setUp()
+                driver, entry = self.standalone_key_driver('own-repo-' + label)
+                arg = entry if label == 'absolute' else os.path.relpath(entry, os.path.join(HERE, '..', '..'))
+                host = kit.FakeHost(test_key=KEY)
+                self.addCleanup(host.close)
+                code, out, err = self.kit(driver, extra=('--key-host', arg),
+                                          OPENWIZ_HOSTKEY_TEST_ORIGIN=host.origin)
+                self.assertEqual((code, out, err), (0, PASS[:4] + [want_token], NOT_DECLARED))
+                lines = [re.sub(r'run-[0-9a-f]{12}', '<run>', r[0].rpartition(' ')[0]) for r in host.requests]
+                self.assertEqual(lines, ['POST /v1/runs/<run>/start', 'POST /v1/runs/<run>/wake',
+                                         'DELETE /v1/runs/<run>'])
+                for _, headers, _ in host.requests:
+                    self.assertEqual([v for k, v in headers if k == 'Authorization'], ['Bearer ' + KEY])
+        self.tearDown()
+        self.setUp()
+        driver, entry = self.standalone_key_driver('own-repo-effort', effort=True)
+        host = kit.FakeHost(test_key=KEY)
+        self.addCleanup(host.close)
+        code, out, err = self.kit(driver, extra=('--key-host', entry), OPENWIZ_HOSTKEY_TEST_ORIGIN=host.origin)
+        want_start = "pass start: the run posted builder status note 3; effort: medium reached the kit's fake examplehost host"
+        want_wake = 'pass wake: the run edited builder status note 3'
+        self.assertEqual((code, out, err), (0, [PASS[0], want_start, want_wake, PASS[3], want_token], ''))
+
+    def test_key_host_option_preserves_every_key_check_refusal(self):
+        kit = module(os.path.join(HERE, 'kit.py'))
+
+        def put(driver_path, filename, content):
+            with open(os.path.join(os.path.dirname(driver_path), filename), 'w') as f:
+                f.write(content)
+
+        cases = [
+            ('extra-file-names-var', None,
+             lambda d: put(d, 'extra.py', 'X = "EXAMPLEHOST_API_KEY"\n'),
+             "the driver's file extra.py names EXAMPLEHOST_API_KEY, the key's variable"),
+            ('keychain-tool-in-file', None,
+             lambda d: put(d, 'tool.sh', 'secret-tool lookup service x\n'),
+             "the driver's file tool.sh calls the keychain tool secret-tool"),
+            ('skips-wake-helper',
+             lambda c: c.replace("ask('POST', path(run, 'wake' if woken else 'start'), body(req))",
+                                 "if not woken:\n        ask('POST', path(run, 'start'), body(req))"),
+             None,
+             "wake sent the kit's fake host no request through the key helper"),
+            ('skips-stop-helper',
+             lambda c: c.replace("ask('DELETE', path(run))", "pass"),
+             None,
+             "stop sent the kit's fake host no request through the key helper"),
+            ('bypass-helper-directly',
+             lambda c: c.replace("ask('POST', path(run, 'wake' if woken else 'start'), body(req))", "pass")
+                        .replace("ask('DELETE', path(run))", "pass"),
+             None,
+             "the examplehost key never reached the kit's fake host"),
+            ('runtime-script-names-var',
+             lambda c: c.replace(
+                 "return launch(req, run, woken)",
+                 "subprocess.Popen([sys.executable, os.environ['OUTSIDE_SCRIPT']])\n    return launch(req, run, woken)"),
+             None,
+             "names EXAMPLEHOST_API_KEY, the key's variable"),
+        ]
+        for label, mutate, setup, want in cases:
+            with self.subTest(label):
+                self.tearDown()
+                self.setUp()
+                driver, entry = self.standalone_key_driver('refuse-' + label, mutate=mutate)
+                if setup:
+                    setup(driver)
+                extra_env = {}
+                if label == 'runtime-script-names-var':
+                    outside = os.path.join(self.folder, 'outside.py')
+                    with open(outside, 'w') as f:
+                        f.write('import signal\nX = "EXAMPLEHOST_API_KEY"\nsignal.alarm(1)\nsignal.pause()\n')
+                    extra_env['OUTSIDE_SCRIPT'] = outside
+                host = kit.FakeHost(test_key=KEY)
+                self.addCleanup(host.close)
+                code, out, err = self.kit(driver, extra=('--key-host', entry),
+                                          OPENWIZ_HOSTKEY_TEST_ORIGIN=host.origin, **extra_env)
+                self.assertEqual(code, 1, '\n'.join(out) + err)
+                self.assertTrue(out[-1].startswith('fail token: '), out)
+                self.assertIn(want, out[-1])
+                self.assertNotIn('kit-canary-', '\n'.join(out) + err)
+
+    def test_key_host_option_fails_closed_on_invalid_clashing_symlink_or_unmatched_entries(self):
+        driver, good_entry = self.standalone_key_driver('bad-cases')
+        valid_obj = {'examplehost': {'origin': 'https://api.examplehost.example',
+                                     'variable': 'EXAMPLEHOST_API_KEY', 'keychain': 'openwiz-examplehost'}}
+        symlink = os.path.join(self.folder, 'link-entry.json')
+        os.symlink(good_entry, symlink)
+        subdir = os.path.join(self.folder, 'entry-dir')
+        os.mkdir(subdir)
+        bad_payloads = {
+            'empty-object': '{}',
+            'not-json': '{bad',
+            'duplicate-key': '{"examplehost": %s, "examplehost": %s}' % (
+                json.dumps(valid_obj['examplehost']), json.dumps(valid_obj['examplehost'])),
+            'nan-constant': '{"examplehost": {"origin": NaN, "variable": "EXAMPLEHOST_API_KEY", "keychain": "openwiz-examplehost"}}',
+            'extra-header': json.dumps({'examplehost': dict(valid_obj['examplehost'], header='authorization-bearer')}),
+            'extra-field': json.dumps({'examplehost': dict(valid_obj['examplehost'], extra='x')}),
+            'missing-field': json.dumps({'examplehost': {'origin': 'https://api.examplehost.example', 'variable': 'EXAMPLEHOST_API_KEY'}}),
+            'bad-host-name': json.dumps({'BadHost': valid_obj['examplehost']}),
+            'http-origin': json.dumps({'examplehost': dict(valid_obj['examplehost'], origin='http://api.examplehost.example')}),
+            'bad-variable': json.dumps({'examplehost': dict(valid_obj['examplehost'], variable='lower_key')}),
+            'clash-name': json.dumps({'devin': valid_obj['examplehost']}),
+            'clash-variable': json.dumps({'examplehost': dict(valid_obj['examplehost'], variable='DEVIN_API_KEY')}),
+            'clash-keychain': json.dumps({'examplehost': dict(valid_obj['examplehost'], keychain='openwiz-devin')}),
+            'internal-clash': json.dumps({
+                'examplehost': valid_obj['examplehost'],
+                'secondhost': dict(valid_obj['examplehost'], origin='https://api.secondhost.example', keychain='openwiz-second'),
+            }),
+            'oversize': '{"examplehost": {"origin": "https://api.examplehost.example", "variable": "EXAMPLEHOST_API_KEY", "keychain": "openwiz-examplehost"}}' + (' ' * 70000),
+        }
+        paths = [('missing', os.path.join(self.folder, 'no-such.json')), ('empty-arg', ''),
+                 ('directory', subdir), ('symlink', symlink)]
+        for label, raw in bad_payloads.items():
+            p = os.path.join(self.folder, 'bad-%s.json' % label)
+            with open(p, 'w') as f:
+                f.write(raw)
+            paths.append((label, p))
+        for label, arg in paths:
+            with self.subTest(label):
+                code, out, err = self.kit(driver, extra=('--key-host', arg))
+                self.assertEqual((code, out), (2, []), err)
+                self.assertTrue(err.startswith('kit.py: '), err)
+        other_entry = os.path.join(self.folder, 'unmatched.json')
+        with open(other_entry, 'w') as f:
+            json.dump({'otherhost': {'origin': 'https://api.otherhost.example',
+                                     'variable': 'OTHERHOST_API_KEY', 'keychain': 'openwiz-otherhost'}}, f)
+        code, out, err = self.kit(driver, extra=('--key-host', other_entry))
+        self.assertEqual((code, out), (2, []), err)
+        self.assertIn('README.md', err)
+        os.unlink(os.path.join(os.path.dirname(driver), 'README.md'))
+        code, out, err = self.kit(driver, extra=('--key-host', good_entry))
+        self.assertEqual((code, out), (2, []), err)
+        self.assertIn('README.md', err)
+
+    def test_key_host_option_without_test_origin_does_not_poison_outer_start_env(self):
+        driver, entry = self.standalone_key_driver('no-outer-origin')
+        probe = (
+            'import argparse, importlib.machinery, importlib.util, json, os, sys; '
+            'p = sys.argv[1]; '
+            'spec = importlib.util.spec_from_loader("kit", importlib.machinery.SourceFileLoader("kit", p)); '
+            'kit = importlib.util.module_from_spec(spec); spec.loader.exec_module(kit); '
+            'args = argparse.Namespace(driver=sys.argv[2], repo="example/site", ticket=7, skill="build-ticket", '
+            'harness="fake-harness", model="Synthetic 1", effort="medium", tracker=sys.argv[3], wait=8, '
+            'key_host=sys.argv[4]); '
+            'k = kit.Kit(args, kit.Ticket(args.repo, args.ticket, args.tracker)); '
+            'print(json.dumps({"has_reg": "OPENWIZ_HOSTKEY_TEST_REGISTRY" in k.env, '
+            '"hosts": k.key_hosts(), "var": k.hosts["examplehost"]["variable"]}))'
+        )
+        env = {k: v for k, v in self.env.items()
+               if k not in ('OPENWIZ_HOSTKEY_TEST_ORIGIN', 'OPENWIZ_HOSTKEY_TEST_REGISTRY')}
+        p = subprocess.run([sys.executable, '-I', '-c', probe, os.path.join(HERE, 'kit.py'),
+                            driver, self.env['KIT_TRACKER'], entry],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = json.loads(p.stdout)
+        self.assertEqual(got, {'has_reg': False, 'hosts': ['examplehost'], 'var': 'EXAMPLEHOST_API_KEY'})
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
