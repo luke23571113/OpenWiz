@@ -160,8 +160,6 @@ def collect(root, binaries, output, version, source, target, program_receipt):
                 and not any(p.is_symlink() for p in (tool, *list(tool.parents)[:3])),
                 'unsafe or missing GitHub sign-in helper')
         files[names['tools/install/setup/github_login.py']] = tool
-    # #2999: the driver fetcher and first-party pin file ship from their exact
-    # tracked files when the requested commit tracks them.
     for rel, label in (('tools/install/drivers/fetch.py', 'driver fetcher'),
                        ('tools/install/drivers/pins.json', 'driver pin file')):
         if git(root, 'ls-tree', '-z', '--name-only', '--end-of-options', source,

@@ -1316,7 +1316,6 @@ def _blob_at(work, commit, path):
 
 
 def pin_reasons(body, work, own=None, client=None):
-    """#2999: verify first-party pins.json hashes, kit schema, and admission evidence."""
     commit = body['source']['commit']
     try:
         state_kind, raw = _blob_at(work, commit, 'tools/install/drivers/pins.json')

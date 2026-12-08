@@ -581,8 +581,6 @@ class Package(unittest.TestCase):
                 self.assertFalse(Path(str(out) + '-bad').exists())
 
     def test_runtime_carries_driver_fetcher_and_empty_pin_file(self):
-        # #2999: the kernel build ships runtime/drivers/fetch.py and runtime/pins.json
-        # (mode 0600, exact tracked blobs) and never ships test_fetch.py or README.md.
         pins_path = ROOT / 'tools/install/drivers/pins.json'
         self.assertTrue(pins_path.is_file(), 'tools/install/drivers/pins.json must exist')
         self.assertEqual(json.loads(pins_path.read_bytes()),
@@ -606,7 +604,6 @@ class Package(unittest.TestCase):
             receipts = build(binaries, source, target, root / 'job')
             output = root / 'products'
             args = collector(root, binaries, output, source, target, receipts)
-            # Failure path: symlinked pins.json refuses without leaving partial output or touching sibling files.
             keep = root / 'keep.txt'
             keep.write_text('preserved\n', encoding='utf-8')
             (drivers_dir / 'pins.json').unlink()
@@ -615,7 +612,6 @@ class Package(unittest.TestCase):
             self.assertEqual(bad.returncode, 1)
             self.assertFalse(Path(str(output) + '-linked').exists())
             self.assertEqual(keep.read_text(encoding='utf-8'), 'preserved\n')
-            # Safe retry after restoring tracked pins.json succeeds and installs cleanly.
             (drivers_dir / 'pins.json').unlink()
             (drivers_dir / 'pins.json').write_bytes(pins_bytes)
             result = subprocess.run(args, capture_output=True, text=True)
@@ -646,29 +642,23 @@ class Package(unittest.TestCase):
         schema_bytes = (ROOT / 'kernel/driver-kit/schema.json').read_bytes()
         with tempfile.TemporaryDirectory(prefix='openwiz-dr7-gate-') as temporary:
             tmp = Path(temporary)
-            # Empty pins.json passes with zero client requests.
             work, body = pin_gate_repo(tmp / 'empty', {'contract': 'openwiz.driver-package.v1', 'pins': []}, schema_bytes)
             empty_client = FakePinClient({})
             self.assertEqual(candidate.pin_reasons(body, work, client=empty_client), [])
             self.assertEqual(empty_client.calls, [])
-            # Valid receipt-backed pin passes.
             pkg, routes = synthetic_pin_release('sample-host', '1.0.0', schema_bytes)
             pin_doc = {'contract': 'openwiz.driver-package.v1', 'pins': [pkg]}
             work, body = pin_gate_repo(tmp / 'good', pin_doc, schema_bytes)
             self.assertEqual(candidate.pin_reasons(body, work, client=FakePinClient(routes)), [])
-            # Tampered archive hash fails the release gate.
             bad_hash = json.loads(json.dumps(pin_doc))
             bad_hash['pins'][0]['package']['sha256'] = '0' * 64
             work_h, body_h = pin_gate_repo(tmp / 'bad-hash', bad_hash, schema_bytes)
             self.assertEqual(candidate.pin_reasons(body_h, work_h, client=FakePinClient(routes)), ['pins_hash_mismatch'])
-            # Tampered schema.json inside release archive fails against the release's own kit schema.
             pkg_s, routes_s = synthetic_pin_release('sample-host', '1.0.0', schema_bytes, archive_schema=schema_bytes + b'\n')
             work_s, body_s = pin_gate_repo(tmp / 'bad-schema', {'contract': 'openwiz.driver-package.v1', 'pins': [pkg_s]}, schema_bytes)
             self.assertEqual(candidate.pin_reasons(body_s, work_s, client=FakePinClient(routes_s)), ['pins_schema_mismatch'])
-            # Missing WizMarket listing (incomplete read) fails evidence check.
             routes_missing = {k: v for k, v in routes.items() if '/listings/' not in k}
             self.assertEqual(candidate.pin_reasons(body, work, client=FakePinClient(routes_missing)), ['pins_evidence_invalid'])
-            # Missing manifest asset (incomplete read) fails package check.
             routes_no_man = {k: v for k, v in routes.items() if not k.endswith('/manifest.json')}
             self.assertEqual(candidate.pin_reasons(body, work, client=FakePinClient(routes_no_man)), ['pins_package_invalid'])
 
@@ -679,16 +669,13 @@ class Package(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='openwiz-dr7-dup-') as temporary:
             tmp = Path(temporary)
             pkg, routes = synthetic_pin_release('sample-host', '1.0.0', schema_bytes)
-            # Duplicate driver name refused before network fetches.
             dup_doc = {'contract': 'openwiz.driver-package.v1', 'pins': [pkg, pkg]}
             work_d, body_d = pin_gate_repo(tmp / 'dup', dup_doc, schema_bytes)
             client = FakePinClient(routes)
             self.assertEqual(candidate.pin_reasons(body_d, work_d, client=client), ['pins_duplicate_driver'])
             self.assertEqual(client.calls, [])
-            # Duplicate JSON key refused.
             work_k, body_k = pin_gate_repo(tmp / 'dup-key', b'{"contract":"openwiz.driver-package.v1","pins":[],"pins":[]}\n', schema_bytes)
             self.assertEqual(candidate.pin_reasons(body_k, work_k, client=client), ['pins_invalid'])
-            # Wrong contract version refused.
             work_c, body_c = pin_gate_repo(tmp / 'bad-contract', {'contract': 'openwiz.driver-package.v2', 'pins': []}, schema_bytes)
             self.assertEqual(candidate.pin_reasons(body_c, work_c, client=client), ['pins_invalid'])
 
@@ -706,7 +693,6 @@ class Package(unittest.TestCase):
             from unittest.mock import patch
             with patch.object(candidate, 'remote_url', return_value=str(remote)):
                 self.assertEqual(candidate.pin_reasons(body, work, client=FakePinClient(routes)), [])
-                # 1-byte driver change vs preceding bundled release fails closed.
                 pkg_b, routes_b = synthetic_pin_release('sample-host', '1.0.0', schema_bytes,
                                                         driver_bytes=driver_bytes + b'# edit\n',
                                                         evidence={'bundled_version': '0.1.1'})
@@ -714,7 +700,6 @@ class Package(unittest.TestCase):
                                                           {'contract': 'openwiz.driver-package.v1', 'pins': [pkg_b]},
                                                           schema_bytes, driver_bytes, existing_remote=remote)
                 self.assertEqual(candidate.pin_reasons(body_b, work_b, client=FakePinClient(routes_b)), ['pins_bundled_mismatch'])
-                # Non-preceding bundled_version fails evidence check.
                 pkg_w, routes_w = synthetic_pin_release('sample-host', '1.0.0', schema_bytes, driver_bytes=driver_bytes,
                                                         evidence={'bundled_version': '0.1.0'})
                 work_w, body_w, _ = pin_gate_bundled_repo(tmp / 'carry-old',
