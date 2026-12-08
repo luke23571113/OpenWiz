@@ -1739,5 +1739,26 @@ class Kit(unittest.TestCase):
         self.assertNotIn(TOKEN, '\n'.join(out) + err)
 
 
+ADAPTERS = os.path.join(REPO, 'adapters')
+
+
+class AdapterTestHelpers(unittest.TestCase):
+    """#5445: adapter tests share one copy of their helpers, kernel/driver-kit/adapter_tests.py."""
+
+    def test_no_two_adapter_tests_carry_the_same_top_level_helper(self):
+        import ast
+        seen = {}
+        for name in sorted(os.listdir(ADAPTERS)):
+            path = os.path.join(ADAPTERS, name, 'test_driver.py')
+            if not os.path.isfile(path):
+                continue
+            with open(path) as f:
+                source = f.read()
+            for node in ast.parse(source).body:
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    seen.setdefault(ast.get_source_segment(source, node), []).append(f'{name}:{node.name}')
+        self.assertEqual(sorted(places for places in seen.values() if len(places) > 1), [])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
