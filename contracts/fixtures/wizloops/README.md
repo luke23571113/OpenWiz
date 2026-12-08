@@ -14,6 +14,8 @@ commit, and replaces this record in the same change.
 | [`contracts/wizloops-loop.v1.schema.json`](../../wizloops-loop.v1.schema.json) | `format/loop.v1.schema.json` |
 | [`contracts/wizloops-cloudroom.v1.md`](../../wizloops-cloudroom.v1.md) | `adapters/cloudroom.v1.md` |
 | `contracts/fixtures/wizloops/` (everything but this README) | `format/fixtures/` |
+| [`contracts/wizloops-github-actions.v1.md`](../../wizloops-github-actions.v1.md) | `adapters/github-actions.v1.md` (at `16482007286b6bc34697fc380130d834f4731f79`) |
+| `contracts/fixtures/wizloops/github-actions/` | `adapters/fixtures/github-actions/` (at `16482007286b6bc34697fc380130d834f4731f79`) |
 
 The pinned files keep their relative links as WizLoops wrote them. In
 `wizloops-loop.v1.md`, `loop.v1.schema.json` means
@@ -110,4 +112,12 @@ b5cd05aa5e70b48604f872fddedeaf14416f245158a28c6c94fccb13d0981eca  contracts/fixt
 1ba6b804d14a45799f4c69233b55b5f2b9788cb574759bedcab75258330ba546  contracts/fixtures/wizloops/valid/short-check.md
 3c632f8ba31411dcf35c53d8aeb402e649bb76b00ec5d9eb05f3976edca9d3bb  contracts/fixtures/wizloops/valid/short-check/check.sh
 b4852d94b416aa69647f18f513eb616ad9d2d62009773ebc04cbbd2373f8ad96  contracts/fixtures/wizloops/valid/webhook-new.md
+9ef447fea825117f5835ddebc50053415841b41d7d1638a8fdf87c35f6dc30c6  contracts/wizloops-github-actions.v1.md
+75bcb75fcb2d0a1f327057c4fd7bf3d9baf6dc2880a0534ba22faa20513b4af0  contracts/fixtures/wizloops/github-actions/cases.json
+8242baf61761f8886b40cd3af58d9825b949a34052d27e46fc1a9cbb6cf28ad3  contracts/fixtures/wizloops/github-actions/cron-check.yml
+c934bbb07915b98014657d1e742722aec66c2a2a45ca5d0349487472572277a6  contracts/fixtures/wizloops/github-actions/example.md
+678eee8928ab3ea5626a421e009512f75382ffbd5a749d459cabf5d856252476  contracts/fixtures/wizloops/github-actions/no-check.yml
+f668b1c3e2f1c02f1f3fa249bb183172fc6cf72f878af48cdd3cd1d9602c2dc2  contracts/fixtures/wizloops/github-actions/single-number-step.yml
+b88e998481d6878a7dafefa1150121497686771a6e10a7314d934a77888c16fa  contracts/fixtures/wizloops/github-actions/syn-digest/check.sh
+1eb0d4b533e116f4dc0f54553a093d0482378d68ebca8f75a7c69655e31f6cd3  contracts/fixtures/wizloops/github-actions/wildcard-step-or.yml
 ```
