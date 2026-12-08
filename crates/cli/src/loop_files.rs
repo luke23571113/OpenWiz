@@ -16,6 +16,7 @@ pub const USAGE: &str = "  openwiz loop validate <path>... [--catalog] [--json]
   openwiz loop export --project <project> [--out <dir>] [--json]
   openwiz loop export --runner github-actions --repo-dir <dir> [--out <dir>] [--harnesses <file>] [--json]
   openwiz loop plan <path>... --project <project> [--adopt <id>=<loop>]... [--json]
+  openwiz loop plan <path>... --runner t3 --context <file> [--json]
   openwiz loop plan <path>... --runner github-actions --repo-dir <dir> [--starter <starter>] [--utc] [--harnesses <file>] [--json]
   openwiz loop apply <id> --project <project> [--from <path>] [--adopt <id>=<loop>] [--json]
   openwiz loop apply <id> --runner github-actions --repo-dir <dir> [--from <path>] [--starter <starter>] [--utc] [--harnesses <file>] [--json]
@@ -105,7 +106,8 @@ impl Command {
     pub fn runners(self) -> &'static [Runner] {
         match self {
             Self::Validate => &[],
-            Self::Export | Self::Plan | Self::Apply => &[Runner::GithubActions],
+            Self::Export | Self::Apply => &[Runner::GithubActions],
+            Self::Plan => &[Runner::T3, Runner::GithubActions],
         }
     }
 
@@ -116,6 +118,7 @@ impl Command {
             Self::Plan => &[
                 "--project",
                 "--adopt",
+                "--context",
                 "--repo-dir",
                 "--starter",
                 "--utc",
@@ -140,6 +143,7 @@ pub struct Args {
     pub operands: Vec<String>,
     pub catalog: bool,
     pub project: Option<String>,
+    pub context: Option<String>,
     pub out: Option<String>,
     pub file: Option<String>,
     pub adopt: Vec<(String, String)>,
@@ -220,6 +224,7 @@ pub fn parse_with(
         operands: Vec::new(),
         catalog: false,
         project: None,
+        context: None,
         out: None,
         file: None,
         adopt: Vec::new(),
@@ -268,6 +273,7 @@ pub fn parse_with(
             .ok_or_else(|| format!("{token} needs a value"))?;
         let slot = match token {
             "--project" => &mut parsed.project,
+            "--context" => &mut parsed.context,
             "--out" => &mut parsed.out,
             "--from" => &mut parsed.file,
             "--repo-dir" => &mut parsed.repo_dir,
@@ -301,6 +307,19 @@ pub fn parse_with(
         return Err(format!("wrong operands for loop {word}"));
     }
     let cloudroom = matches!(runner, None | Some(Runner::Cloudroom));
+    if command == Command::Plan && runner == Some(Runner::T3) {
+        if parsed.project.is_some() {
+            return Err("loop plan --runner t3 does not take --project".into());
+        }
+        if !parsed.adopt.is_empty() {
+            return Err("loop plan --runner t3 does not take --adopt".into());
+        }
+        if parsed.context.is_none() {
+            return Err("loop plan --runner t3 needs --context <file>".into());
+        }
+    } else if parsed.context.is_some() {
+        return Err(format!("loop {word} has no option --context"));
+    }
     let ga = runner == Some(Runner::GithubActions);
     if !ga
         && (parsed.repo_dir.is_some()
@@ -352,6 +371,9 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
                     .write_all(response::help(json, text).as_bytes())
                     .is_err(),
             )
+        }
+        Ok(Parsed::Runner(Runner::T3, args)) if args.command == Command::Plan => {
+            loop_plan::run_t3(&args, stdout, stderr)
         }
         Ok(Parsed::Runner(Runner::GithubActions, args)) if args.command == Command::Export => {
             loop_export::run_github_actions(&args, stdout, stderr)
@@ -438,6 +460,7 @@ mod tests {
                     operands: vec!["a.md".into(), "b".into(), "-dash.md".into()],
                     catalog: true,
                     project: None,
+                    context: None,
                     out: None,
                     file: None,
                     adopt: vec![],
@@ -462,6 +485,7 @@ mod tests {
                     operands: vec![],
                     catalog: false,
                     project: project.clone(),
+                    context: None,
                     out: Some("exported".into()),
                     file: None,
                     adopt: vec![],
@@ -490,6 +514,7 @@ mod tests {
                     operands: vec!["a.md".into(), "--json".into()],
                     catalog: false,
                     project: project.clone(),
+                    context: None,
                     out: None,
                     file: None,
                     adopt: vec![
@@ -519,6 +544,7 @@ mod tests {
                     operands: vec!["a".into()],
                     catalog: false,
                     project: project.clone(),
+                    context: None,
                     out: None,
                     file: Some("x/a.md".into()),
                     adopt: vec![("a".into(), "loop_syn_1".into())],
@@ -536,6 +562,7 @@ mod tests {
                     operands: vec!["a=b".into()],
                     catalog: false,
                     project,
+                    context: None,
                     out: None,
                     file: None,
                     adopt: vec![],
@@ -675,11 +702,15 @@ mod tests {
     }
 
     #[test]
-    fn only_github_actions_is_enabled_for_export_plan_and_apply() {
+    fn only_t3_and_github_actions_are_enabled_on_their_commands() {
         assert!(Command::Validate.runners().is_empty());
-        for command in [Command::Export, Command::Plan, Command::Apply] {
+        for command in [Command::Export, Command::Apply] {
             assert_eq!(command.runners(), &[Runner::GithubActions]);
         }
+        assert_eq!(
+            Command::Plan.runners(),
+            &[Runner::T3, Runner::GithubActions]
+        );
         for word in ["validate", "export", "plan", "apply"] {
             for (name, _) in NAMES {
                 let (code, out, err) =
@@ -706,7 +737,16 @@ mod tests {
             Ok(other) => panic!("{other:?}"),
             Err(why) => Err(why),
         };
-        let (runner, args) = selected(&["plan", "a.md", "--runner", "t3", "--json"]).unwrap();
+        let (runner, args) = selected(&[
+            "plan",
+            "a.md",
+            "--runner",
+            "t3",
+            "--context",
+            "ctx.json",
+            "--json",
+        ])
+        .unwrap();
         assert_eq!(runner, Runner::T3);
         assert_eq!(
             (args.operands, args.project, args.json),
