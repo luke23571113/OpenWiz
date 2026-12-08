@@ -993,5 +993,39 @@ class OwnSettings(unittest.TestCase):
             'fix claude': choice(fixers[0][4]), 'fix gpt': choice(fixers[1][4])}), models,
             'the older tables start what the Models table resolves to')
 
+
+class ParallelRunner(unittest.TestCase):
+
+    def test_parallel_plan_covers_every_test_method_once(self):
+        expected = []
+        def walk(suite):
+            for item in suite:
+                if isinstance(item, unittest.TestSuite):
+                    walk(item)
+                else:
+                    expected.append('.'.join(item.id().split('.')[-2:]))
+        walk(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+        plan = journey_plan()
+        self.assertEqual(len(plan), len(set(plan)))
+        self.assertEqual(plan, expected)
+        self.assertGreaterEqual(len(plan), 21)
+
+    def test_parallel_run_fails_closed_on_worker_failure_or_early_exit(self):
+        ok = lambda tid: subprocess.CompletedProcess([tid], 0, '', '.\nRan 1 test in 0.01s\n\nOK\n')
+        buf = io.StringIO()
+        self.assertEqual(run_journey_parallel(['A.test_a', 'B.test_b'], runner=ok, jobs=2, stream=buf), 0)
+        self.assertIn('OK', buf.getvalue())
+
+        for label, bad, needle in [
+            ('failure', lambda tid: subprocess.CompletedProcess([tid], 1, '', 'FAIL: planted\n') if tid == 'B.test_b' else ok(tid), 'FAIL: planted'),
+            ('early-exit', lambda tid: subprocess.CompletedProcess([tid], 0, '', '') if tid == 'B.test_b' else ok(tid), 'FAIL: B.test_b'),
+            ('timeout', lambda tid: (_ for _ in ()).throw(subprocess.TimeoutExpired([tid], 1)) if tid == 'B.test_b' else ok(tid), 'TIMEOUT B.test_b'),
+        ]:
+            with self.subTest(case=label):
+                out = io.StringIO()
+                self.assertEqual(run_journey_parallel(['A.test_a', 'B.test_b'], runner=bad, jobs=2, stream=out), 1)
+                self.assertIn(needle, out.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
