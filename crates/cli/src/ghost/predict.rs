@@ -1,14 +1,19 @@
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::context::ContextStore;
 use super::protocol::{ContextPack, RefusalCode, RefusalEnvelope, Surface, TurnRole};
+
+#[allow(dead_code, reason = "reuses audited ghost small-model tier")]
+#[path = "blend.rs"]
+mod blend;
+#[allow(dead_code, reason = "reuses audited ghost small-model tier")]
+#[path = "model.rs"]
+mod model;
 
 pub const SCHEMA_ID: &str = "openwiz.next-prompt.v1";
 pub const MIN_CONFIDENCE: f64 = 0.30;
@@ -18,10 +23,6 @@ const PLACEHOLDER: &str = "ask anything";
 const MAX_LOCAL_FILES: usize = 64;
 const MAX_LOCAL_FILE_BYTES: u64 = 256 * 1024;
 const MAX_PROMPT_CHARS: usize = 200;
-const MODEL_MAX_TOKENS: u32 = 16;
-const MODEL_BUDGET: Duration = Duration::from_millis(140);
-const MODEL_READ_SLICE: Duration = Duration::from_millis(20);
-const MODEL_RESPONSE_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -688,164 +689,85 @@ fn fetch_model_prediction(
     banned: &[String],
     cutoff: f64,
 ) -> Option<(String, f64)> {
-    let (addr, host) = parse_loopback_endpoint(&cfg.base_url)?;
-    let prompt = format_model_prompt(pack, local);
-    let (path, body) = match cfg.backend {
-        ModelBackend::LlamaServer => (
-            "/completion",
-            json!({"prompt": prompt, "n_predict": MODEL_MAX_TOKENS, "temperature": 0,
-                   "cache_prompt": true, "n_probs": 1, "post_sampling_probs": false, "stream": false}),
-        ),
-        ModelBackend::Ollama => (
-            "/api/generate",
-            json!({"model": cfg.model, "prompt": prompt, "raw": true, "logprobs": true,
-                   "stream": false, "options": {"num_predict": MODEL_MAX_TOKENS, "temperature": 0}}),
-        ),
+    parse_loopback_endpoint(&cfg.base_url)?;
+    let mut settings = match cfg.backend {
+        ModelBackend::LlamaServer => model::Settings::llama(&cfg.base_url),
+        ModelBackend::Ollama => model::Settings::ollama(&cfg.base_url),
     };
-    let payload = loopback_post(
-        &addr,
-        &host,
-        path,
-        body.to_string().as_bytes(),
-        Instant::now() + MODEL_BUDGET,
-    )?;
-    let value: Value = serde_json::from_slice(&payload).ok()?;
-    let (raw_text, mean_lp) = decode_model_reply(&value, cfg.backend)?;
-    if !mean_lp.is_finite() || mean_lp < cfg.logprob_gate {
-        return None;
+    if !cfg.model.is_empty() {
+        settings.model = cfg.model.clone();
     }
-    let confidence = mean_lp.exp().clamp(0.0, 1.0);
-    if confidence < cutoff {
-        return None;
-    }
-    let prompt = sanitize_prompt(raw_text.lines().next().unwrap_or(""), banned)?;
-    Some((prompt, confidence))
-}
+    settings.logprob_gate = cfg.logprob_gate;
+    settings.confidence_threshold = cutoff;
 
-fn format_model_prompt(pack: &ContextPack, local: &LocalContext) -> String {
-    let mut out = String::from("next_prompt\n");
-    for d in &local.decisions {
-        out.push_str(&format!("decision: {} {}\n", d.id, d.question));
-    }
-    for g in &pack.open_work.grills {
-        out.push_str(&format!("grill: {} {}\n", g.code, g.recommended));
-    }
-    for s in &local.states {
-        out.push_str(&format!("state: {} ({})\n", s.subject, s.status));
-    }
+    let mut phrases = pack.skill.phrases.clone();
     for f in &local.feed {
-        out.push_str(&format!("feed: {}\n", f.summary));
-    }
-    for t in pack
-        .conversation
-        .turns
-        .iter()
-        .filter(|t| t.role == TurnRole::User)
-    {
-        out.push_str(&format!("ask: {}\n", t.text));
-    }
-    out.push_str("prompt: ");
-    out
-}
-
-fn loopback_post(
-    addr: &SocketAddr,
-    host: &str,
-    path: &str,
-    body: &[u8],
-    deadline: Instant,
-) -> Option<Vec<u8>> {
-    if !addr.ip().is_loopback() {
-        return None;
-    }
-    let rem = || {
-        deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-    };
-    let mut stream = TcpStream::connect_timeout(addr, rem()?).ok()?;
-    let _ = stream.set_nodelay(true);
-    let mut req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    req.extend_from_slice(body);
-    stream.set_write_timeout(Some(rem()?)).ok()?;
-    stream.write_all(&req).ok()?;
-    let mut acc = Vec::new();
-    loop {
-        stream
-            .set_read_timeout(Some(rem()?.min(MODEL_READ_SLICE)))
-            .ok()?;
-        let mut buf = [0u8; 2048];
-        match stream.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                acc.extend_from_slice(&buf[..n]);
-                if acc.len() > MODEL_RESPONSE_LIMIT {
-                    return None;
-                }
-                if let Some(b) = extract_http_body(&acc) {
-                    return http_status_200(&acc).then_some(b);
-                }
-            }
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
-            Err(_) => return None,
+        if !f.summary.trim().is_empty() {
+            phrases.push(f.summary.clone());
         }
     }
-    let body = extract_http_body(&acc)?;
-    http_status_200(&acc).then_some(body)
-}
-
-fn http_status_200(bytes: &[u8]) -> bool {
-    let line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
-    String::from_utf8_lossy(line).split_whitespace().nth(1) == Some("200")
-}
-
-fn extract_http_body(bytes: &[u8]) -> Option<Vec<u8>> {
-    let end = bytes.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let length: usize = std::str::from_utf8(&bytes[..end])
-        .ok()?
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse().ok())
-                .flatten()
-        })?;
-    let body = &bytes[end + 4..];
-    (body.len() >= length).then(|| body[..length].to_vec())
-}
-
-fn decode_model_reply(value: &Value, backend: ModelBackend) -> Option<(String, f64)> {
-    let (text_key, list_key) = match backend {
-        ModelBackend::LlamaServer => ("content", "completion_probabilities"),
-        ModelBackend::Ollama => ("response", "logprobs"),
+    let mut grills: Vec<(String, String, String)> = pack
+        .open_work
+        .grills
+        .iter()
+        .map(|g| (g.code.clone(), g.question.clone(), g.recommended.clone()))
+        .collect();
+    for d in &local.decisions {
+        grills.push((
+            d.id.clone(),
+            d.question.clone(),
+            d.recommendation.clone().unwrap_or_default(),
+        ));
+    }
+    let mut tickets: Vec<(u64, String, String)> = pack
+        .open_work
+        .tickets
+        .iter()
+        .map(|t| (t.number, t.title.clone(), t.action.clone()))
+        .collect();
+    for s in &local.states {
+        tickets.push((0, s.subject.clone(), s.status.clone()));
+    }
+    let model_pack = model::ContextPack {
+        phrases,
+        tone: pack.skill.tone.clone(),
+        never_suggest: pack.skill.never_suggest.clone(),
+        glossary: pack
+            .glossary
+            .iter()
+            .map(|g| (g.term.clone(), g.meaning.clone()))
+            .collect(),
+        specs: pack
+            .open_work
+            .specs
+            .iter()
+            .map(|s| (s.number, s.title.clone()))
+            .collect(),
+        tickets,
+        grills,
+        session_id: pack.conversation.session_id.clone(),
+        agent: pack.conversation.agent.clone(),
+        turns: pack
+            .conversation
+            .turns
+            .iter()
+            .map(|t| model::Turn {
+                role: match t.role {
+                    TurnRole::User => "user".to_owned(),
+                    TurnRole::Agent => "agent".to_owned(),
+                },
+                text: t.text.clone(),
+                asks_user: t.asks_user,
+            })
+            .collect(),
     };
-    let text = value.get(text_key)?.as_str()?.to_owned();
-    let tokens = value.get(list_key)?.as_array()?;
-    let (mut sum, mut count) = (0.0, 0.0);
-    for tok in tokens {
-        let lp = match backend {
-            ModelBackend::LlamaServer => token_logprob(tok)
-                .or_else(|| token_logprob(tok.get("top_logprobs")?.get(0)?))
-                .or_else(|| token_logprob(tok.get("probs")?.get(0)?))?,
-            ModelBackend::Ollama => tok.get("logprob")?.as_f64().filter(|v| v.is_finite())?,
-        };
-        sum += lp;
-        count += 1.0;
+    let session = model::Session::new();
+    match model::answer(&session, &settings, &model_pack, "", 1, None) {
+        model::Answer::Suggestion(sug) => {
+            let prompt = sanitize_prompt(&sug.text, banned)?;
+            (sug.confidence.is_finite() && sug.confidence >= cutoff)
+                .then_some((prompt, sug.confidence.clamp(0.0, 1.0)))
+        }
+        model::Answer::None | model::Answer::Dropped => None,
     }
-    (count > 0.0).then_some((text, sum / count))
-}
-
-fn token_logprob(token: &Value) -> Option<f64> {
-    if let Some(lp) = token.get("logprob").and_then(Value::as_f64) {
-        return lp.is_finite().then_some(lp);
-    }
-    token
-        .get("prob")?
-        .as_f64()
-        .filter(|&p| p > 0.0 && p.is_finite())
-        .map(f64::ln)
 }
