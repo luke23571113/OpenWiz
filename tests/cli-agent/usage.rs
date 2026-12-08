@@ -364,7 +364,6 @@ fn usage_reports_unavailable_on_refusal_bad_json_spoof_no_usage_and_timeout() {
         (&json!("probe-failed"), &json!("probe failed"))
     );
 
-    // Spoofed driver name or duplicate lane ID fails closed to probe-failed.
     home.install("local", &json_driver(r#"{"schema":"openwiz.usage.v1","lanes":[{"lane":"boat:claude:demo","label":"demo","driver":"boat","source":"claude /usage","status":"signed-in","windows":[{"label":"Weekly","used_percent":0,"resets_at":null}],"checked_at":"2030-01-10T12:00:00Z"}]}"#));
     out.clear();
     let code = openwiz_cli::usage::run_in(
@@ -428,11 +427,9 @@ fn usage_record_trims_14_days_preserves_on_failure_and_checks_cli_boundaries() {
     let initial = format!("{too_old}\n{exact_edge}\n");
     fs::write(&hist_file, &initial).unwrap();
 
-    // Without --record leaves history byte-for-byte untouched.
     assert_eq!(home.run(&["usage", "--json"]).status.code(), Some(0));
     assert_eq!(fs::read_to_string(&hist_file).unwrap(), initial);
 
-    // Failed write (read-only history dir) fails cleanly and preserves prior history.
     fs::set_permissions(&hist_dir, fs::Permissions::from_mode(0o500)).unwrap();
     let fail_rec = home.run(&["usage", "--record", "--json"]);
     fs::set_permissions(&hist_dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -444,7 +441,6 @@ fn usage_record_trims_14_days_preserves_on_failure_and_checks_cli_boundaries() {
     );
     assert_eq!(fs::read_to_string(&hist_file).unwrap(), initial);
 
-    // Retry at exact 2030-01-24T00:00:00Z trims 2030-01-09T23:59:59Z, keeps exact 14d edge + new.
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let now_2030_01_24 = openwiz_core::usage::parse_utc("2030-01-24T00:00:00Z").unwrap();
     let code = openwiz_cli::usage::run_in(
@@ -466,7 +462,6 @@ fn usage_record_trims_14_days_preserves_on_failure_and_checks_cli_boundaries() {
             && after.contains("2030-01-24T00:00:00Z")
     );
 
-    // Corrupted history fails cleanly without overwriting; restoring allows clean retry + flag order parity.
     fs::write(&hist_file, "{bad json\n").unwrap();
     let bad = home.run(&["usage", "--json"]);
     assert_eq!(bad.status.code(), Some(1));
