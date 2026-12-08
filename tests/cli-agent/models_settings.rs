@@ -171,6 +171,18 @@ fn models_show_falls_back_to_fleet_md_and_reads_full_settings_fixture() {
     assert_eq!(fs::read(existing.0.join(SETTINGS)).unwrap(), full_bytes);
     assert_eq!(fs::read_to_string(existing.0.join(FLEET)).unwrap(), fleet);
     assert!(!existing.0.join("calls").exists());
+
+    let new_file_bytes = fixture("settings/valid/new-file.json").into_bytes();
+    let new_home = home_with(Some(&fleet), Some(&new_file_bytes));
+    let new_shown = show_json(new_home.run(&["models", "show", "--json"]));
+    assert_eq!(new_shown["source"], "settings");
+    assert_eq!(new_shown["roles"]["small_builder"]["follows"], "builder");
+    assert_eq!(new_shown["roles"]["fixer"]["follows"], "builder");
+    assert_eq!(
+        new_shown["roles"]["fixer"]["choice"],
+        new_shown["roles"]["builder"]["choice"]
+    );
+    assert!(!new_home.0.join("calls").exists());
 }
 
 #[test]
@@ -222,8 +234,14 @@ fn models_show_refuses_broken_duplicate_linked_and_unreadable_settings_and_recov
             .strip_prefix('{')
             .unwrap()
     );
-    let invalid_payloads: [(&str, Vec<u8>); 6] = [
+    let mut positional = case["settings"].clone();
+    positional["roles"]["builder"] = json!(["codex", "gpt-6.2-sol", "medium", "codex-work", []]);
+    let invalid_payloads: [(&str, Vec<u8>); 7] = [
         ("duplicate key", dup.into_bytes()),
+        (
+            "positional array role",
+            serde_json::to_vec(&positional).unwrap(),
+        ),
         (
             "truncated json",
             b"{\"schema\":\"openwiz.settings.v1\"".to_vec(),
