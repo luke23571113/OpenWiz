@@ -43,6 +43,7 @@ mod settings;
 mod settings_set;
 mod settings_undo;
 mod ui;
+mod usage;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 
