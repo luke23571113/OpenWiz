@@ -62,6 +62,35 @@ python3 -I adapters/local/test_usage.py
 PATH="$PWD/adapters/local/fixtures/usage:$PATH" python3 -I kernel/driver-kit/usage_check.py --driver adapters/local/driver
 ```
 
+## Against boat.dev
+
+Read from `boat prompt --help` at boat CLI **1.0.105** (recorded in [`../boat/fixtures/prompt-help-1.0.105.txt`](../boat/fixtures/prompt-help-1.0.105.txt), and checked alongside the synthetic layout fixture [`../boat/fixtures/prompt-help.txt`](../boat/fixtures/prompt-help.txt) and local CLI records in [`fixtures/help/`](fixtures/help/)). Both built-ins inherit effort passing (`--effort` / `CLAUDE_CODE_EFFORT_LEVEL` for `claude`, `-c model_reasoning_effort=<level>` for `codex`) and built-in usage-limit waits with single same-model resume (see Effort and Usage limits and overload above).
+
+### `claude` (Claude Code)
+
+| boat.dev 1.0.105 offers | Local driver (`claude`) |
+| --- | --- |
+| Models with `low`, `medium`, `high` (default), `xhigh`, `max`: `claude-fable-5-2`, `claude-fable-5-1`, `claude-fable-5`, `opus-5-5`, `opus-5`, `opus`, `claude-sonnet-5-5`, `us.anthropic.claude-fable-5-2` | Matches: every model ID passes unchanged via `--model <model>`, and all five levels pass unchanged via `--effort <level>` and `CLAUDE_CODE_EFFORT_LEVEL=<level>` on start and wake (`fixtures/help/claude.txt`, Claude Code 2.1.331). Availability of Bedrock (`us.anthropic.*`) IDs depends on the local sign-in/provider. |
+| Models with `low`, `medium`, `high` (default), `xhigh`: `sonnet` (boat default), `opusplan` | Matches: `--model <model>` and each listed level pass unchanged on start and wake. |
+| Models with `low`, `medium`, `high` (default): `claude-haiku-5-5`, `us.anthropic.claude-sonnet-4-6`, `us.anthropic.claude-sonnet-4-5-20250929-v1:0`, `us.anthropic.claude-sonnet-5` | Matches: `--model <model>` and each listed level pass unchanged on start and wake. |
+| Models with `low`, `medium`, `high` (default), `max`: `us.anthropic.claude-opus-4-6-v1`, `us.anthropic.claude-opus-4-5-20251101-v1:0`, `us.anthropic.claude-opus-5`, `us.anthropic.claude-fable-5-1`, `us.anthropic.claude-fable-5`, `us.anthropic.claude-opus-4-8`, `us.anthropic.claude-opus-4-7`, `deepseek-flash`, `deepseek-v4-pro` | Matches: `--model <model>` and each listed level pass unchanged on start and wake; non-Anthropic (`deepseek-*`) and Bedrock IDs depend on the local sign-in/provider. |
+| Models with `no thinking levels`: `haiku`, `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Matches when `effort` is omitted (runs at Claude Code's default with no `--effort` flag). If one of the five documented levels is sent, the local driver passes it verbatim and Claude Code clamps it to the highest level the model supports; any level outside `fixtures/help/claude.txt` (such as `none`, `minimal`, `ultra`, or `ultracode`) is refused before saving, cloning, or starting with driver v1's fixed refusal text. |
+| `--fast` (`opus-5-5`, `opus-5`, `opus`) | Not passed: driver v1 has no fast-mode field, so runs stay on Claude Code's default tier. |
+
+### `codex` (OpenAI Codex)
+
+| boat.dev 1.0.105 offers | Local driver (`codex`) |
+| --- | --- |
+| Models with `low` (default), `medium`, `high`, `xhigh`, `max`: `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna` | Matches: every model ID passes unchanged via `--model <model>`, and all five levels pass unchanged via `-c model_reasoning_effort=<level>` on start and wake (`fixtures/help/codex-exec.txt`, `codex-cli 0.172.0`, which also supports `ultra`). |
+| Model with `low`, `medium` (default), `high`, `xhigh`, `max`: `gpt-6-sol` | Matches: `--model <model>` and all five levels pass unchanged on start and wake. |
+| Models with `none` (default), `low`, `medium`, `high`, `xhigh`, `max`: `gpt-5.6-sol`, `gpt-5.6-terra` (boat default), `gpt-5.6-luna`, `openai.gpt-5.6-terra`, `openai.gpt-5.6-sol`, `openai.gpt-5.6-luna` | Models and `low`..`max` match on start and wake (provider-prefixed `openai.gpt-*` IDs depend on the local Codex provider). Explicit `none` is refused before saving, cloning, or starting with driver v1's fixed refusal text (`harness codex can't set effort none; nothing was started`) because `fixtures/help/codex-exec.txt` does not list `none`; omit `effort` to run at the model's default. |
+| Models with `none` (default), `low`, `medium`, `high`, `xhigh`: `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `openai.gpt-5.5`, `openai.gpt-5.4`, `openai.gpt-5.5-2026-04-23`, `openai.gpt-5.4-2026-03-05` | Models and `low`..`xhigh` match on start and wake; explicit `none` is refused with the same fixed reason above, and omitting `effort` runs at the model's default. |
+| Model with `low`, `medium` (default), `high`, `xhigh`: `gpt-5.3-codex` | Matches: `--model <model>` and all four levels pass unchanged on start and wake. |
+| Models with `low`, `high` (default): `deepseek-flash`, `deepseek-v4-pro` | Matches: `--model <model>` and both levels pass unchanged on start and wake; non-OpenAI (`deepseek-*`) IDs depend on the local Codex provider. |
+| `--fast` (`gpt-6.2-sol`..`gpt-5.5`) and `--ultrafast` (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-6-astra`) | Not passed: driver v1 has no service-tier field, so runs stay on Codex's default tier. |
+
+Offline parity proof: `python3 -I adapters/local/test_builtin_parity.py` (uses synthetic fake `claude`, `codex`, and `gh` CLIs against `fixtures/help/`, `../boat/fixtures/prompt-help.txt`, and `../boat/fixtures/prompt-help-1.0.105.txt`).
+
 ## Tests
 
 ```sh
