@@ -1745,11 +1745,12 @@ ADAPTERS = os.path.join(REPO, 'adapters')
 class AdapterTestHelpers(unittest.TestCase):
     """#5445: adapter tests share one copy of their helpers, kernel/driver-kit/adapter_tests.py."""
 
-    def test_no_two_adapter_tests_carry_the_same_top_level_helper(self):
+    def test_no_adapter_test_copies_a_shared_or_another_adapters_helper(self):
         import ast
         seen = {}
-        for name in sorted(os.listdir(ADAPTERS)):
-            path = os.path.join(ADAPTERS, name, 'test_driver.py')
+        shared = [('kernel/driver-kit', os.path.join(HERE, 'adapter_tests.py'))]
+        tests = [(name, os.path.join(ADAPTERS, name, 'test_driver.py')) for name in sorted(os.listdir(ADAPTERS))]
+        for name, path in shared + tests:
             if not os.path.isfile(path):
                 continue
             with open(path) as f:
