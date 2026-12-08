@@ -28,6 +28,7 @@ mod init;
 mod loop_apply;
 mod loop_export;
 mod loop_plan;
+mod loop_t3;
 mod loop_validate;
 mod models;
 #[path = "../../contracts/fixtures/models/models_contract.rs"]
