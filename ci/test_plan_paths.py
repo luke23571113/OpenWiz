@@ -66,6 +66,78 @@ class PathPlanTests(unittest.TestCase):
         extra = "tools/install/tests/example/test_new.py"
         self.assertEqual(plan("pull_request", "main", extra), plan("merge_group", "main"))
 
+    def test_common_source_and_evidence_paths_skip_kernel_kits_while_keeping_all_consumers(self):
+        cases = (
+            (
+                (
+                    "crates/cli/src/usage.rs",
+                    "crates/core/src/lib.rs",
+                    "tests/cli-agent/main.rs",
+                    "changes/3494.md",
+                    "docs/cli.md",
+                    "docs/evidence/3494/red.txt",
+                ),
+                True, True, [2], ["installer", "release-package"],
+            ),
+            (
+                ("crates/cli/src/agent-catalogue.json",),
+                True, True, [2, 4], ["installer", "live-smoke", "release-package"],
+            ),
+            (
+                ("crates/adapters/cloudroom/src/allowlist.rs",),
+                True, True, [1, 2], ["helpers", "installer", "release-package"],
+            ),
+            (
+                (
+                    "contracts/fixtures/models/settings/case.json",
+                    "crates/cli/src/models.rs",
+                    "tests/cli-agent/models_settings.rs",
+                ),
+                True, True, [2], ["installer", "release-package"],
+            ),
+            (
+                ("extensions/chrome/bridge/bridge.py", "extensions/chrome/bridge/test_bridge.py"),
+                False, False, [1], ["chrome"],
+            ),
+            (
+                ("tools/memo/memo.py", "tools/memo/test_memo.py"),
+                False, True, [2], ["importer"],
+            ),
+            (
+                ("tools/install/setup/github_login.py", "tools/install/setup/test_github_login.py"),
+                False, True, [1, 2], ["helpers", "installer", "release-package", "release-proofs"],
+            ),
+            (
+                ("tools/install/setup/setup.py", "tools/install/setup/test_check.py"),
+                False, True, [1, 2], ["github-app", "helpers", "installer", "release-package", "release-proofs"],
+            ),
+            (
+                ("tools/install/cloudroom/cloudroom.py", "tools/install/cloudroom/test_cloudroom.py"),
+                False, True, [1, 2], ["helpers", "installer", "release-package", "release-proofs"],
+            ),
+            (
+                ("adapters/local/driver", "adapters/local/test_usage.py", "changes/3842.md", "docs/evidence/3842/red.txt"),
+                False, True, [2, 4], ["driver-tests", "installer", "release-package"],
+            ),
+            (
+                ("docs/evidence/2227/check_docs.py",),
+                False, False, [2], ["installer"],
+            ),
+            (
+                ("docs/evidence/2895/approach.md",),
+                False, False, [2], ["live-rig"],
+            ),
+        )
+        full = plan("merge_group", "main")
+        for paths, lint, rust, parts, suites in cases:
+            with self.subTest(paths=paths):
+                selected = plan("pull_request", "main", *paths)
+                self.assertNotIn(3, selected["parts"])
+                self.assertEqual(selected, {
+                    "lint": lint, "rust": rust, "parts": parts, "suites": suites, "cache_only": False,
+                })
+                self.assertEqual(plan("merge_group", "main", *paths), full)
+
     def test_unknown_and_ci_paths_run_all_suites(self):
         full = plan("merge_group", "main", "docs/adr/0001-example.md")
         self.assertEqual((full["lint"], full["rust"], full["parts"], len(full["suites"])),
