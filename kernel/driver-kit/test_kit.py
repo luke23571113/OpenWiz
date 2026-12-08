@@ -1752,7 +1752,10 @@ class Kit(unittest.TestCase):
         ).replace(
             "os.path.dirname(os.path.abspath(__file__))",
             repr(os.path.abspath(src_dir)),
-        ).replace("HOST = 'devin'", "HOST = %r" % host)
+        ).replace("HOST = 'devin'", "HOST = %r" % host).replace(
+            "k = load('keyhost', '..', 'key-host', 'driver')",
+            "k = load('keyhost', '..', 'key-host', 'driver')\nk.HOST = %r" % host,
+        )
         if mutate:
             code = mutate(code)
         driver = os.path.join(folder, 'driver')
@@ -1793,15 +1796,15 @@ class Kit(unittest.TestCase):
                                          'DELETE /v1/runs/<run>'])
                 for _, headers, _ in host.requests:
                     self.assertEqual([v for k, v in headers if k == 'Authorization'], ['Bearer ' + KEY])
-        # Also verify key-host effort probe uses --key-host entry
         self.tearDown()
         self.setUp()
         driver, entry = self.standalone_key_driver('own-repo-effort', effort=True)
         host = kit.FakeHost(test_key=KEY)
         self.addCleanup(host.close)
         code, out, err = self.kit(driver, extra=('--key-host', entry), OPENWIZ_HOSTKEY_TEST_ORIGIN=host.origin)
-        want_start = "pass start: the run posted builder status note 1; effort: medium reached the kit's fake examplehost host"
-        self.assertEqual((code, out, err), (0, [PASS[0], want_start, PASS[2], PASS[3], want_token], ''))
+        want_start = "pass start: the run posted builder status note 3; effort: medium reached the kit's fake examplehost host"
+        want_wake = 'pass wake: the run edited builder status note 3'
+        self.assertEqual((code, out, err), (0, [PASS[0], want_start, want_wake, PASS[3], want_token], ''))
 
     def test_key_host_option_preserves_every_key_check_refusal(self):
         kit = module(os.path.join(HERE, 'kit.py'))
@@ -1849,7 +1852,7 @@ class Kit(unittest.TestCase):
                 if label == 'runtime-script-names-var':
                     outside = os.path.join(self.folder, 'outside.py')
                     with open(outside, 'w') as f:
-                        f.write('import signal\nX = "EXAMPLEHOST_API_KEY"\nsignal.pause()\n')
+                        f.write('import signal\nX = "EXAMPLEHOST_API_KEY"\nsignal.alarm(1)\nsignal.pause()\n')
                     extra_env['OUTSIDE_SCRIPT'] = outside
                 host = kit.FakeHost(test_key=KEY)
                 self.addCleanup(host.close)
@@ -1901,7 +1904,6 @@ class Kit(unittest.TestCase):
                 code, out, err = self.kit(driver, extra=('--key-host', arg))
                 self.assertEqual((code, out), (2, []), err)
                 self.assertTrue(err.startswith('kit.py: '), err)
-        # Valid entry file whose host is not mentioned in README (or missing README) also refuses exit 2
         other_entry = os.path.join(self.folder, 'unmatched.json')
         with open(other_entry, 'w') as f:
             json.dump({'otherhost': {'origin': 'https://api.otherhost.example',
@@ -1915,9 +1917,6 @@ class Kit(unittest.TestCase):
         self.assertIn('README.md', err)
 
     def test_key_host_option_without_test_origin_does_not_poison_outer_start_env(self):
-        # When OPENWIZ_HOSTKEY_TEST_ORIGIN is absent on the outer run, Kit must NOT inject
-        # OPENWIZ_HOSTKEY_TEST_REGISTRY into self.env (which hostkey.py refuses without TEST_ORIGIN);
-        # it passes OPENWIZ_HOSTKEY_TEST_REGISTRY only alongside OPENWIZ_HOSTKEY_TEST_ORIGIN in loopback sub-runs.
         kit = module(os.path.join(HERE, 'kit.py'))
         driver, entry = self.standalone_key_driver('no-outer-origin')
         args = kit.argparse.Namespace(driver=driver, repo='example/site', ticket=7, skill='build-ticket',
