@@ -686,6 +686,14 @@ class Kit:
         except (OSError, IndexError):
             return False
 
+    def still_running(self, pid, since=None, tries=HIDDEN_TRIES):
+        for attempt in range(tries):
+            if not self.running(pid, since):
+                return False
+            if attempt < tries - 1:
+                time.sleep(HIDDEN_PAUSE)
+        return True
+
     def under_run(self, table, pid):
         seen = set()
         while str(pid) in table and pid not in seen:
@@ -803,17 +811,21 @@ class Kit:
 
     def run_processes(self):
         if PROC:
-            for pid, (_, _, env, cmd, _, _) in self.table().items():
+            for pid, (_, _, env, cmd, _, since) in self.table().items():
                 if env is None or self.mark not in env:
                     continue
+                check_since = since or None
                 try:
                     cwd = self.folder_of(pid)
                 except PermissionError:
-                    if self.running(pid):
+                    if self.running(pid, check_since):
                         self.leak('a process of the driver hides its details, so the kit cannot check it')
                     continue
-                except OSError:
-                    if self.running(pid):
+                except OSError as error:
+                    still = (self.still_running(pid, check_since)
+                             if isinstance(error, (FileNotFoundError, ProcessLookupError))
+                             else self.running(pid, check_since))
+                    if still:
                         self.leak("the kit could not read a process of the driver's working folder, so it cannot "
                                   "check it")
                     continue
@@ -1080,15 +1092,16 @@ class Kit:
         return lines[at].rstrip(), rows
 
     def effort_on_host(self, name, request):
+        probe = dict(request, repository=PROBE_REPO)
         canary, server = (name, 'kit-canary-' + secrets.token_hex(16)), []
         host = FakeHost(answers=self.lifecycle(), test_key=canary[1],
-                        trust=lambda port: self.trusted_helper(port, server[0]))
+                        trust=lambda port: self.trusted_helper(port, server[0]), start=probe)
         server.append(host.server.server_address[1])
         env = {k: v for k, v in self.env.items() if k != self.hosts[name]['variable']}
         env[OVERRIDE] = host.origin
         try:
-            kind, v = self.call('start', request, env, canary) if PROC else \
-                self._watched('start', request, env, canary)
+            kind, v = self.call('start', probe, env, canary) if PROC else \
+                self._watched('start', probe, env, canary)
             with host.lock:
                 start_posts = [body for line, _, body in host.requests if line.startswith('POST ')]
             if kind == 'ok':
