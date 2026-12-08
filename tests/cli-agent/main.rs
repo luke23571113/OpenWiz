@@ -25,6 +25,7 @@ mod context;
 mod fake_loops;
 mod github_token;
 mod init;
+mod loop_actions;
 mod loop_apply;
 mod loop_export;
 mod loop_plan;
@@ -151,6 +152,18 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
         ("loop.export", "--project --out --json --help"),
         ("loop.plan", "--project --adopt --json --help"),
         ("loop.apply", "--project --from --adopt --json --help"),
+        (
+            "loop.export.github-actions",
+            "--runner --repo-dir --out --harnesses --json --help",
+        ),
+        (
+            "loop.plan.github-actions",
+            "--runner --repo-dir --starter --utc --harnesses --json --help",
+        ),
+        (
+            "loop.apply.github-actions",
+            "--runner --repo-dir --from --starter --utc --harnesses --json --help",
+        ),
         ("github.token", "--repository --read --help"),
         ("init", "--repository --state-dir --json"),
         (
@@ -369,8 +382,20 @@ fn cp1_advertised_flags_are_accepted_by_the_shipped_public_parsers() {
             "fleet.due" => "fleet due --github-only",
             // These three parsers are private; their flags are checked through
             // real processes below, using only trap sources or absent config.
-            "fleets" | "models" | "models.show" | "models.list" | "models.set" | "loop.off"
-            | "loop.on" | "loop.validate" | "loop.export" | "loop.plan" | "loop.apply" => continue,
+            "fleets"
+            | "models"
+            | "models.show"
+            | "models.list"
+            | "models.set"
+            | "loop.off"
+            | "loop.on"
+            | "loop.validate"
+            | "loop.export"
+            | "loop.plan"
+            | "loop.apply"
+            | "loop.export.github-actions"
+            | "loop.plan.github-actions"
+            | "loop.apply.github-actions" => continue,
             "settings.set" => {
                 for flag in command["flags"].as_array().unwrap() {
                     let mut args =
@@ -624,6 +649,9 @@ fn cp1_catalogue_is_discoverable_without_sources_or_state() {
             "loop.export",
             "loop.plan",
             "loop.apply",
+            "loop.export.github-actions",
+            "loop.plan.github-actions",
+            "loop.apply.github-actions",
             "github.token",
             "init",
             "init.apply",
