@@ -191,6 +191,13 @@ class CreditTests(unittest.TestCase):
                          'kind: added\n\nExisting entry.\n')
         self.assertEqual((self.repo / 'CONTRIBUTORS.md').read_text(encoding='utf-8'), after_first)
 
+        (self.repo / 'dirty.txt').write_text('untracked\n', encoding='utf-8')
+        proc_dirty, out_dirty = self.run_credit(sample_record(credit_ticket=503), '--commit')
+        self.assertEqual(proc_dirty.returncode, 1)
+        self.assertIsNone(out_dirty)
+        self.assertFalse((self.repo / 'changes' / '503.md').exists())
+        (self.repo / 'dirty.txt').unlink()
+
     def test_malformed_or_ambiguous_inputs_and_corrupt_contributors_fail_closed(self):
         # comment-ok: catches: accepting duplicate keys, unmerged/record-author/fleet PRs, duplicate rows, or truncated CONTRIBUTORS.md.
         for label, bad in [
