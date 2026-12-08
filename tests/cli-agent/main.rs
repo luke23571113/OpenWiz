@@ -159,6 +159,7 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
         ("context", "--json"),
         ("context.apply", "--yes --json"),
         ("context.undo", "--json"),
+        ("usage", "--json --record"),
     ];
     let commands = catalogue["commands"].as_array().unwrap();
     assert_eq!(commands.len(), matrix.len());
@@ -257,6 +258,7 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
                 "init" => {}
                 "github" => drop(openwiz_cli::github_token::parse(&args[1..]).unwrap()),
                 "context" => drop(openwiz_cli::context::parse(&args[1..]).unwrap()),
+                "usage" => drop(openwiz_cli::usage_args::parse(&args[1..]).unwrap()),
                 other => panic!("unexpected shipped command {other}"),
             }
         }
@@ -445,6 +447,16 @@ fn cp1_advertised_flags_are_accepted_by_the_shipped_public_parsers() {
                 }
                 continue;
             }
+            "usage" => {
+                for flag in command["flags"].as_array().unwrap() {
+                    let args = vec![flag.as_str().unwrap().to_owned()];
+                    assert!(
+                        openwiz_cli::usage_args::parse(&args).is_ok(),
+                        "advertised flag rejected: {args:?}"
+                    );
+                }
+                continue;
+            }
             other => panic!("unmapped form {other}"),
         };
         for flag in command["flags"].as_array().unwrap() {
@@ -616,7 +628,8 @@ fn cp1_catalogue_is_discoverable_without_sources_or_state() {
             "init.apply",
             "context",
             "context.apply",
-            "context.undo"
+            "context.undo",
+            "usage"
         ]
     );
     assert!(
