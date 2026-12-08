@@ -257,8 +257,6 @@ class Consumer:
         self.dir.chmod(0o700)
         self.home = self.dir / 'home'
         self.home.mkdir(mode=0o700)
-        # The owner's own saved gh login, never a GH_TOKEN variable: github_login.py
-        # refuses environment tokens in both sign-in and status (#5297).
         hosts = self.home / '.config/gh/hosts.yml'
         hosts.parent.mkdir(parents=True)
         hosts.write_text('github.com:\n    user: synthetic-owner\n    oauth_token: %s\n' % PERSONAL)
