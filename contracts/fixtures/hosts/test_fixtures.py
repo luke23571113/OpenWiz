@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""The hosts contract's fixtures: python3 -I contracts/fixtures/hosts/test_fixtures.py"""
 from datetime import datetime, timedelta
 import importlib.util
 import json
@@ -30,7 +29,6 @@ UTC = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def settings_kit():
-    """The settings contract's own schema reader, so both contracts are read by one validator."""
     spec = importlib.util.spec_from_file_location("settings_fixtures", HERE.parent / "settings" / "test_fixtures.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -41,7 +39,6 @@ KIT = settings_kit()
 
 
 def rule_errors(doc):
-    """The rules hosts.v1.md lists as checked after the schema."""
     found = []
     if doc.get("schema") == "openwiz.hosts.v1.case" and doc.get("settings"):
         on = {name for name, turned_on in doc["settings"]["drivers"].items() if turned_on}
@@ -61,7 +58,6 @@ def rule_errors(doc):
 
 
 def host_line(text):
-    """Records v1 section 6: exactly one valid `Host:` line, or nothing starts."""
     lines = [line for line in text.splitlines() if line.startswith("Host:")]
     names = [name.strip() for name in lines[0][len("Host:"):].split(",")] if len(lines) == 1 else []
     if not 1 <= len(names) <= 8 or len(set(names)) != len(names) or not all(
@@ -71,7 +67,6 @@ def host_line(text):
 
 
 def hosts_for(case):
-    """The reference reader: a start's ordered host list, which host takes it, and the one warning."""
     settings, role = case["settings"], case["role"]
     if settings is None:
         names, max_agents, homes = host_line(case["host_md"]), None, set()
@@ -107,7 +102,6 @@ def hosts_for(case):
 
 
 def available(case, schema):
-    """A busy snapshot is read only when present, well formed and at most two fleet ticks old."""
     raw = case["file"]
     if raw is None:
         return False
