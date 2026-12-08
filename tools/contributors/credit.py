@@ -88,10 +88,10 @@ def validate_record(raw_text):
     return rec, thanks_line
 
 
-def render_row(login, first_pr, latest_pr):
-    f_ref = f"[{first_pr['repository']}#{first_pr['number']}](https://github.com/{first_pr['repository']}/pull/{first_pr['number']})"
-    l_ref = f"[{latest_pr['repository']}#{latest_pr['number']}](https://github.com/{latest_pr['repository']}/pull/{latest_pr['number']})"
-    return f'| @{login} | {f_ref} | {l_ref} |'
+def render_row(row):
+    f, l = row['first'], row['latest']
+    return (f"| @{row['login']} | [{f['repository']}#{f['number']}](https://github.com/{f['repository']}/pull/{f['number']}) "
+            f"| [{l['repository']}#{l['number']}](https://github.com/{l['repository']}/pull/{l['number']}) |")
 
 
 def parse_contributors(text):
@@ -101,21 +101,17 @@ def parse_contributors(text):
     idx = lines.index(HEADER_LINE)
     if idx + 1 >= len(lines) or lines[idx + 1] != SEP_LINE:
         raise CreditError('CONTRIBUTORS.md is missing its table separator')
-    preamble = '\n'.join(lines[:idx]) + ('\n' if idx else '')
-    rows, seen = [], set()
+    preamble, rows, seen = '\n'.join(lines[:idx]) + ('\n' if idx else ''), [], set()
     for line in lines[idx + 2:]:
         if not line.strip():
             continue
-        match = ROW_RE.fullmatch(line)
-        if not match:
-            raise CreditError('CONTRIBUTORS.md has a malformed contributor row')
-        key = match.group(1).casefold()
-        if key in seen:
-            raise CreditError('CONTRIBUTORS.md has duplicate rows for the same login')
-        seen.add(key)
-        rows.append({'login': match.group(1),
-                     'first': {'repository': match.group(2), 'number': int(match.group(3))},
-                     'latest': {'repository': match.group(4), 'number': int(match.group(5))}})
+        m = ROW_RE.fullmatch(line)
+        if not m or m.group(1).casefold() in seen:
+            raise CreditError('CONTRIBUTORS.md has a malformed or duplicate contributor row')
+        seen.add(m.group(1).casefold())
+        rows.append({'login': m.group(1),
+                     'first': {'repository': m.group(2), 'number': int(m.group(3))},
+                     'latest': {'repository': m.group(4), 'number': int(m.group(5))}})
     return preamble, rows
 
 
@@ -127,8 +123,7 @@ def update_contributors(existing_text, login, pr):
     else:
         target = {'login': login, 'first': dict(pr), 'latest': dict(pr)}
         rows.append(target)
-    body = [HEADER_LINE, SEP_LINE] + [render_row(r['login'], r['first'], r['latest']) for r in rows]
-    return preamble + '\n'.join(body) + '\n', target
+    return preamble + '\n'.join([HEADER_LINE, SEP_LINE] + [render_row(r) for r in rows]) + '\n', target
 
 
 def atomic_write(path, text):
@@ -154,7 +149,7 @@ def local_git(repo, *args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Credit a merged contribution in CONTRIBUTORS.md and changes/<ticket>.md.')
+    parser = argparse.ArgumentParser(description='Credit a merged contribution.')
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--input', type=Path)
     parser.add_argument('--branch')
@@ -182,10 +177,8 @@ def main(argv=None):
         if change_path.exists() and change_path.read_text(encoding='utf-8') != change_text:
             raise CreditError(f'{change_rel} already exists with different content')
         if args.commit and not args.dry_run:
-            if local_git(repo, 'rev-parse', '--is-inside-work-tree') != 'true':
-                raise CreditError('target is not a git work tree')
-            if local_git(repo, 'status', '--porcelain'):
-                raise CreditError('working tree is not clean')
+            if local_git(repo, 'rev-parse', '--is-inside-work-tree') != 'true' or local_git(repo, 'status', '--porcelain'):
+                raise CreditError('target is not a clean git work tree')
         commit_sha = None
         if not args.dry_run:
             if args.commit and local_git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') != branch:
