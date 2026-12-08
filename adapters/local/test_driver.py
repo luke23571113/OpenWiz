@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
@@ -107,7 +108,7 @@ spec.loader.exec_module(t)
 saved = t.saved
 def slow(run, state=None):
     if state is not None and state['workspace'] is None and not state['stopped']:
-        time.sleep(1.5)
+        time.sleep(float(os.environ['SLOW_SAVE']))
     return saved(run, state)
 t.saved = slow
 t.main()
@@ -1185,16 +1186,18 @@ class Local(unittest.TestCase):
         self.assertEqual(self.start(env=self.capped('2')), self.full(2, 2))
         self.assertEqual(len(self.clones()), 4)
 
-    def test_two_starts_at_once_with_one_place_left_take_it_once(self):
-        slow = os.path.join(self.folder, 'slow-first-save')
-        with open(slow, 'w') as f:
+    def slow(self):
+        path = os.path.join(self.folder, 'slow-first-save')
+        with open(path, 'w') as f:
             f.write('#!%s\n' % sys.executable + SLOW_FIRST_SAVE % DRIVER)
-        os.chmod(slow, 0o700)
+        os.chmod(path, 0o700)
+        return path
+
+    def test_two_starts_at_once_with_one_place_left_take_it_once(self):
         code, first = self.start(env=self.capped('2', 'hold'))
         self.assertEqual(code, 0, first)
-        answers = []
-        threads = [threading.Thread(target=lambda: answers.append(self.start(env=self.capped('2', 'hold'), program=slow)))
-                   for _ in range(2)]
+        answers, env, slow = [], dict(self.capped('2', 'hold'), SLOW_SAVE='1.5'), self.slow()
+        threads = [threading.Thread(target=lambda: answers.append(self.start(env=env, program=slow))) for _ in range(2)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1205,6 +1208,44 @@ class Local(unittest.TestCase):
         self.no_new_turn(2)
         self.assertEqual(len(self.clones()), 2)
 
+    def starting(self, program, env):
+        p = subprocess.Popen([program, 'start'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, env=env)
+        p.stdin.write(json.dumps({'repository': 'example/site', 'ticket': 7, 'skill': 'build-ticket',
+                                  'harness': 'claude', 'model': 'synthetic-1'}))
+        p.stdin.close()
+        return p
+
+    def lock_held(self):
+        lock = os.path.join(self.env['OPENWIZ_LOCAL_STATE'], 'driver.lock')
+        if not os.path.exists(lock):
+            return False
+        fd = os.open(lock, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+
+    def test_the_drivers_lock_is_free_again_while_a_start_watches_its_first_turn(self):
+        p = self.starting(DRIVER, dict(self.capped('1', 'hold'), OPENWIZ_LOCAL_SETTLE='6'))
+        self.until(lambda: len(self.logged()) == 1)
+        self.assertEqual((p.poll(), self.lock_held()), (None, False))
+        self.assertEqual(self.start(env=self.capped('1')), self.full(1, 1))
+        self.assertEqual(p.wait(), 0)
+
+    def test_a_start_killed_while_it_holds_the_drivers_lock_frees_the_place_and_saves_nothing(self):
+        p = self.starting(self.slow(), dict(self.capped('1'), SLOW_SAVE='60'))
+        self.until(self.lock_held)
+        p.kill()
+        p.wait()
+        self.assertEqual(sorted(self.records()), ['approvals.json'])
+        code, run = self.start(env=self.capped('1', 'hold'))
+        self.assertEqual(code, 0, run)
+        self.assertEqual(self.start(env=self.capped('1')), self.full(1, 1))
+        self.assertEqual(len(self.logged()), 1)
+
     def test_a_bad_cap_refuses_a_start_before_anything_is_saved_and_never_a_wake_or_stop(self):
         state = self.env['OPENWIZ_LOCAL_STATE']
         for cap in ('0', '1001', '-1', '2.0', '02', '+2', ' 2', '2\n', 'two', '', '٢'):
@@ -1212,6 +1253,7 @@ class Local(unittest.TestCase):
                 self.assertEqual(self.start(env=self.capped(cap)), (1, BAD_CAP))
                 self.assertEqual(os.listdir(state), ['approvals.json'])
         self.no_new_turn(0)
+        self.assertIn('refused a tool', self.start(env=self.capped('1'), repository='example/refuser')[1]['error'])
         for cap in ('1', '1000'):
             code, run = self.start(env=self.capped(cap, 'hold'))
             self.assertEqual(code, 0, run)
@@ -1231,19 +1273,21 @@ class Local(unittest.TestCase):
         self.assertEqual(code, 0, second)
         self.assertEqual(self.start(env=self.capped('2')), self.full(2, 2))
         for case, body in (('cut short', '{"request": {}, "turns": ['), ('not a record', '[]'), ('no turns', '{"stopped": false}'),
+                           ('stopped is no yes or no', '{"stopped": "no", "turns": []}'),
                            ('a turn of another shape', '{"stopped": false, "turns": [{"pid": "1"}]}')):
             with self.subTest(case):
                 with open(os.path.join(state, 'run-0123456789ab.json'), 'w') as f:
                     f.write(body)
                 before, clones = self.records(), self.clones()
                 code, err = self.start(env=self.capped('3'))
-                self.assertEqual((code, err['error']), (1, 'the driver cannot count the agents running here: it cannot read '
-                                                     'run-0123456789ab.json in its state folder; nothing was started'))
+                self.assertEqual((code, err['error']), (1, 'the driver cannot count the agents running here: it cannot tell '
+                                                     'from run-0123456789ab.json in its state folder whether that run '
+                                                     'is running; nothing was started'))
                 self.assertNotEqual(err['next'], FULL)
                 self.assertEqual((self.records(), self.clones()), (before, clones))
         self.no_new_turn(2)
         with open(os.path.join(state, 'run-0123456789ab.json'), 'w') as f:
-            json.dump({'stopped': True, 'starting': True, 'turns': []}, f)
+            json.dump({'stopped': False, 'turns': []}, f)
         before = self.records()
         code, third = self.start(env=self.capped('3', 'hold'))
         self.assertEqual(code, 0, third)
