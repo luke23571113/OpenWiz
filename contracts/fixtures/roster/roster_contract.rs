@@ -9,7 +9,7 @@ use super::ROOT;
 const HEADER: [&str; 5] = ["Name", "Kind", "Driver", "Roles", "Writes as"];
 const KINDS: [&str; 3] = ["harness", "host", "bot"];
 const ROLES: [&str; 4] = ["orchestrator", "builder", "reviewer", "helper"];
-const CASES: [&str; 7] = [
+const CASES: [&str; 10] = [
     "mixed",
     "namespaced",
     "long-model",
@@ -17,6 +17,9 @@ const CASES: [&str; 7] = [
     "other-user",
     "starting",
     "no-roster",
+    "full",
+    "all-full",
+    "full-then-failed",
 ];
 const CODES: [&str; 16] = [
     "heading-form",
