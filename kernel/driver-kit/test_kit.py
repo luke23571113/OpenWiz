@@ -1917,23 +1917,27 @@ class Kit(unittest.TestCase):
         self.assertIn('README.md', err)
 
     def test_key_host_option_without_test_origin_does_not_poison_outer_start_env(self):
-        kit = module(os.path.join(HERE, 'kit.py'))
         driver, entry = self.standalone_key_driver('no-outer-origin')
-        args = kit.argparse.Namespace(driver=driver, repo='example/site', ticket=7, skill='build-ticket',
-                                      harness='fake-harness', model='Synthetic 1', effort='medium',
-                                      tracker=self.env['KIT_TRACKER'], wait=8, key_host=entry)
-        prev_origin = os.environ.pop('OPENWIZ_HOSTKEY_TEST_ORIGIN', None)
-        prev_reg = os.environ.pop('OPENWIZ_HOSTKEY_TEST_REGISTRY', None)
-        try:
-            k = kit.Kit(args, kit.Ticket(args.repo, args.ticket, args.tracker))
-            self.assertNotIn('OPENWIZ_HOSTKEY_TEST_REGISTRY', k.env)
-            self.assertEqual(k.key_hosts(), ['examplehost'])
-            self.assertEqual(k.hosts['examplehost']['variable'], 'EXAMPLEHOST_API_KEY')
-        finally:
-            if prev_origin is not None:
-                os.environ['OPENWIZ_HOSTKEY_TEST_ORIGIN'] = prev_origin
-            if prev_reg is not None:
-                os.environ['OPENWIZ_HOSTKEY_TEST_REGISTRY'] = prev_reg
+        probe = (
+            'import argparse, importlib.machinery, importlib.util, json, os, sys; '
+            'p = sys.argv[1]; '
+            'spec = importlib.util.spec_from_loader("kit", importlib.machinery.SourceFileLoader("kit", p)); '
+            'kit = importlib.util.module_from_spec(spec); spec.loader.exec_module(kit); '
+            'args = argparse.Namespace(driver=sys.argv[2], repo="example/site", ticket=7, skill="build-ticket", '
+            'harness="fake-harness", model="Synthetic 1", effort="medium", tracker=sys.argv[3], wait=8, '
+            'key_host=sys.argv[4]); '
+            'k = kit.Kit(args, kit.Ticket(args.repo, args.ticket, args.tracker)); '
+            'print(json.dumps({"has_reg": "OPENWIZ_HOSTKEY_TEST_REGISTRY" in k.env, '
+            '"hosts": k.key_hosts(), "var": k.hosts["examplehost"]["variable"]}))'
+        )
+        env = {k: v for k, v in self.env.items()
+               if k not in ('OPENWIZ_HOSTKEY_TEST_ORIGIN', 'OPENWIZ_HOSTKEY_TEST_REGISTRY')}
+        p = subprocess.run([sys.executable, '-I', '-c', probe, os.path.join(HERE, 'kit.py'),
+                            driver, self.env['KIT_TRACKER'], entry],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = json.loads(p.stdout)
+        self.assertEqual(got, {'has_reg': False, 'hosts': ['examplehost'], 'var': 'EXAMPLEHOST_API_KEY'})
 
 
 if __name__ == '__main__':

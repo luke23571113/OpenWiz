@@ -1103,7 +1103,7 @@ class Kit:
         server.append(host.server.server_address[1])
         env = {k: v for k, v in self.env.items() if k not in (self.hosts[name]['variable'], TEST_REGISTRY)}
         env[OVERRIDE] = host.origin
-        if self.key_host_path is not None:
+        if getattr(self, 'key_host_path', None) is not None:
             env[TEST_REGISTRY] = self.key_host_path
         try:
             kind, v = self.call('start', probe, env, canary) if PROC else \
@@ -1166,7 +1166,7 @@ class Kit:
             raise Unusable("cannot read the driver's README.md: %s" % type(e).__name__)
         hostkey = self._hostkey_module()
         try:
-            self.hosts = dict(hostkey.registry(), **self.extra_hosts)
+            self.hosts = dict(hostkey.registry(), **getattr(self, 'extra_hosts', {}))
         except hostkey.Refused as e:
             raise Unusable(e.args[0])
         return [n for n in sorted(self.hosts)
@@ -1208,9 +1208,10 @@ class Kit:
 
     def file_check(self, entry):
         top = os.path.dirname(os.path.abspath(self.args.driver))
+        key_host_real = getattr(self, 'key_host_real', None)
         try:
             for path in self.driver_files():
-                if self.key_host_real is not None and os.path.realpath(path) == self.key_host_real:
+                if key_host_real is not None and os.path.realpath(path) == key_host_real:
                     continue
                 rel = os.path.relpath(path, top)
                 for what in self.names_key(path, entry, rel == 'README.md'):
@@ -1379,7 +1380,7 @@ class Kit:
         server.append(host.server.server_address[1])
         env = {k: v for k, v in self.env.items() if k not in (entry['variable'], TEST_REGISTRY)}
         env[OVERRIDE] = host.origin
-        if self.key_host_path is not None:
+        if getattr(self, 'key_host_path', None) is not None:
             env[TEST_REGISTRY] = self.key_host_path
         try:
             phase['now'] = 'start'
