@@ -15,6 +15,7 @@ any engine or tick call fails. No live call is possible: the fakes refuse
 everything else. Fixtures prove the onboarding's gating and its single start,
 never live behaviour.
 """
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import importlib.machinery
@@ -1144,6 +1145,70 @@ class DemoToInit(unittest.TestCase):
             self.assertEqual(staged.count(b'\n'), 1)
 
 
+def journey_jobs():
+    raw = os.environ.get('JOURNEY_JOBS')
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    quota = None
+    try:
+        parts = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if len(parts) == 2 and parts[0] != 'max':
+            quota = max(1, int(parts[0]) // int(parts[1]))
+    except (OSError, ValueError, ZeroDivisionError):
+        pass
+    avail = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
+    return max(1, min(4, min(avail, quota) if quota is not None else avail))
+
+
+def journey_plan(module=None):
+    ids = []
+    def collect(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                collect(item)
+            else:
+                ids.append('.'.join(item.id().split('.')[-2:]))
+    collect(unittest.defaultTestLoader.loadTestsFromModule(module or sys.modules[__name__]))
+    return ids
+
+
+def run_journey_parallel(plan=None, runner=None, jobs=None, timeout=180, stream=None):
+    ids = list(journey_plan() if plan is None else plan)
+    if not ids or len(set(ids)) != len(ids):
+        return 1
+    out = sys.stderr if stream is None else stream
+    workers = max(1, min(len(ids), journey_jobs() if jobs is None else jobs))
+    env = {**os.environ, 'JOURNEY_SERIAL': '1'}
+    run_one = runner or (lambda tid: subprocess.run(
+        [sys.executable, '-I', str(Path(__file__).resolve()), tid],
+        env=env, capture_output=True, text=True, timeout=timeout,
+    ))
+    completed, failures = {}, []
+    def execute(tid):
+        try:
+            res = run_one(tid)
+        except subprocess.TimeoutExpired as err:
+            return tid, False, f'TIMEOUT {tid}: {err}\n'
+        output = (res.stdout or '') + (res.stderr or '')
+        ok = (res.returncode == 0 and bool(re.search(r'^Ran 1 test in ', output, re.M))
+              and bool(re.search(r'^OK$', output, re.M)))
+        return tid, ok, output
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for tid, ok, output in pool.map(execute, ids):
+            completed[tid] = ok
+            if not ok:
+                failures.append((tid, output))
+    if len(completed) != len(ids) or failures:
+        for tid, output in failures:
+            out.write(f'FAIL: {tid}\n{output}\n')
+        return 1
+    out.write(f'Ran {len(ids)} tests in parallel ({workers} workers)\n\nOK\n')
+    return 0
+
+
 class ParallelRunner(unittest.TestCase):
 
     def test_parallel_plan_covers_every_test_method_once(self):
@@ -1178,4 +1243,6 @@ class ParallelRunner(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 1 and os.environ.get('JOURNEY_SERIAL') != '1':
+        sys.exit(run_journey_parallel())
     unittest.main()
