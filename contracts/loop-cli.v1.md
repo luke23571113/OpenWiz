@@ -82,13 +82,12 @@ A refused form exits 2 and reads nothing. With `--json` it prints one
 (`loop.validate`, `loop.export`, `loop.plan` or `loop.apply`) and whose
 `error.kind` is `usage`.
 
-### T3 plan context (`--context`, pinned for #3505)
+### T3 plan (`--runner t3 --context <file>`)
 
-**Implementation boundary.** Pinned ahead of LR2 (#3505, spec #3503); not
-shipped yet. Until #3505 enables `--runner t3` on `openwiz loop plan`,
-`openwiz loop plan` keeps its Cloudroom-only form above, `help --agent`
-omits `--runner` and `--context` from its catalogue (`contracts/cli.v1.md`),
-and nothing here changes Cloudroom behaviour.
+Shipped by LR2 (#3505, spec #3503), following the pinned T3 runner contract
+([`wizloops-runner.v1.md`](wizloops-runner.v1.md)) and rules
+([`wizloops-t3.v1.md`](wizloops-t3.v1.md)). Without `--runner`,
+`openwiz loop plan` keeps its Cloudroom form above unchanged.
 
 ```text
 openwiz loop plan <path>... --runner t3 --context <file> [--json]
@@ -143,6 +142,7 @@ stdout. Each document has `schema`, `command` and `exit_code`, and the
 | `validate` | `openwiz.loop-validate.v1` (`validate_report`) | LC2 |
 | `export` | `openwiz.loop-export.v1` (`export_report`) | LC3 |
 | `plan` | `openwiz.loop-plan.v1` (`plan_report`) | LC4 |
+| `plan --runner t3` | `openwiz.loop-plan-t3.v1` (`t3_plan_report`) | LR2 |
 | `apply` | `openwiz.loop-apply.v1` (`apply_report`) | LC5 |
 
 A usage error, or a failure before any result exists (an unreadable path,
@@ -205,6 +205,18 @@ its thread's environment). Then `unmanaged` (`{"loop", "name"}` for each
 loop of the project with no marker and no binding) and `orphans`
 (`{"loop", "id"}` for each managed loop with no file). Plan reads only
 `loop list` and changes nothing.
+
+**`t3_plan_report`**: `runner` (`"t3"`), and `items`, one per loop file in
+the order read: `file`, `id`, `action` (`create`, `update`, `unchanged` or
+`refused`), `schedule_task` (the exact T3 `schedule_task` input object for
+`create` or `update`, or null), `unchanged` (the managed task's
+`scheduledTaskId` when unchanged, or null), `refusals` (format or T3
+refusals in `wizloops-t3.v1.md` table order) and `notes`. Then `unmanaged`
+(each unmarked task's `scheduledTaskId`) and `orphans` (`{"task", "id"}`
+for each managed T3 task with no file in the run). Exits `0` with no
+refusals, `5` when any file is refused, `1` when the context or a path
+cannot be read or output fails, and `2` on usage error. Reads local files
+only, calls neither T3 nor `room-cli`, and changes nothing.
 
 **`apply_report`**: `project`, `id`, `file`, `action` (as in plan),
 `loop`, `commands` (exactly the plan's commands for this id), `outcome`,

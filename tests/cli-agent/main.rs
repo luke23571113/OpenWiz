@@ -150,7 +150,10 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
         ("loop.on", "--json"),
         ("loop.validate", "--catalog --json --help"),
         ("loop.export", "--project --out --json --help"),
-        ("loop.plan", "--project --adopt --json --help"),
+        (
+            "loop.plan",
+            "--project --adopt --runner --context --json --help",
+        ),
         ("loop.apply", "--project --from --adopt --json --help"),
         ("github.token", "--repository --read --help"),
         ("init", "--repository --state-dir --json"),
