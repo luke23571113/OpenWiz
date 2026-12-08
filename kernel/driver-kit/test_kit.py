@@ -1743,8 +1743,6 @@ ADAPTERS = os.path.join(REPO, 'adapters')
 
 
 class AdapterTestHelpers(unittest.TestCase):
-    """#5445: adapter tests share one copy of their helpers, kernel/driver-kit/adapter_tests.py."""
-
     def test_no_adapter_test_copies_a_shared_or_another_adapters_helper(self):
         import ast
         seen = {}

@@ -1,4 +1,3 @@
-"""Test-only helpers shared by adapters/*/test_driver.py (#5445). Never part of a driver's runtime."""
 import importlib.machinery
 import importlib.util
 import json
