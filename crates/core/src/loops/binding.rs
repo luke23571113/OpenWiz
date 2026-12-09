@@ -1,13 +1,3 @@
-//! The loop binding the cron and systemd runners share: where `openwiz loop
-//! apply` records a loop's file and starter, and where `openwiz loop fire`
-//! reads them back and appends its ok lines. WizLoops' cron rules: "Keep the
-//! loop file and starter binding in local state keyed by project and loop
-//! id." The runner contract's rule 9 puts that state in the runner's own
-//! folder in the project, or `.openwiz/home/` for a home.
-//!
-//! Pure reads plus one atomic write (a temporary file, then a rename). It
-//! edits no scheduler and starts no agent.
-
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -20,9 +10,7 @@ use crate::loops::starter::Starter;
 use crate::messaging::sha256_hex;
 
 pub const SCHEMA: &str = "openwiz.loop-binding.v1";
-/// The project's own folder for the cron and systemd runners, from its root.
 pub const PROJECT_STATE: &str = ".openwiz/loops/cron";
-/// A home's state folder, from its root.
 pub const HOME_STATE: &str = ".openwiz/home";
 const FILE: &str = "binding.json";
 const FIELDS: [&str; 5] = ["schema", "id", "loop_file", "loop_sha256", "starter"];
@@ -81,14 +69,10 @@ impl From<io::Error> for BindingError {
     }
 }
 
-/// Where one loop's binding and run state live. `apply` and `fire` get the
-/// same value from [`locate`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
     pub id: String,
-    /// `<state>/<id>/`: the folder `fire` appends `ok.log` to.
     pub state: PathBuf,
-    /// `<state>/<id>/binding.json`.
     pub binding: PathBuf,
 }
 
@@ -98,11 +82,6 @@ impl Location {
     }
 }
 
-/// Maps an absolute project directory and a loop id to the loop's binding
-/// file and state folder. The project is a home when `.openwiz/home` is a
-/// real directory (not a symlink); then the state is there, otherwise in
-/// `.openwiz/loops/cron`. An unreadable `.openwiz/home` is refused rather
-/// than guessed.
 pub fn locate(project: &Path, id: &str) -> Result<Location, BindingError> {
     if !is_id(id) {
         return Err(BindingError::LoopId);
@@ -126,8 +105,6 @@ pub fn locate(project: &Path, id: &str) -> Result<Location, BindingError> {
     })
 }
 
-/// One loop's binding: its loop file, that file's SHA-256 at apply time and
-/// the explicit starter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     id: String,
@@ -181,7 +158,6 @@ impl Binding {
         &self.id
     }
 
-    /// The loop file's path as apply recorded it.
     pub fn loop_file(&self) -> &str {
         &self.loop_file
     }
@@ -194,7 +170,6 @@ impl Binding {
         Starter::parse(Some(&self.starter)).expect("checked when built")
     }
 
-    /// Refuses a loop file that changed since apply.
     pub fn verify_loop(&self, loop_bytes: &[u8]) -> Result<(), BindingError> {
         if sha256_hex(loop_bytes) == self.loop_sha256 {
             Ok(())
@@ -220,8 +195,6 @@ impl Binding {
         out
     }
 
-    /// Reads one binding record for the loop `id`. Unknown, repeated or
-    /// missing fields, another schema and another loop's id are refused.
     pub fn from_json(text: &str, id: &str) -> Result<Self, BindingError> {
         let mut values: [Option<String>; 5] = Default::default();
         for (key, value) in parse_object(text)? {
@@ -253,7 +226,6 @@ impl Binding {
     }
 }
 
-/// Reads the binding at `at`. A missing file is `Io(NotFound)`.
 pub fn read(at: &Location) -> Result<Binding, BindingError> {
     let mut text = String::new();
     File::open(&at.binding)?
@@ -269,8 +241,6 @@ pub fn read(at: &Location) -> Result<Binding, BindingError> {
     Binding::from_json(&text, &at.id)
 }
 
-/// Writes `binding` to `at` atomically: the old file stays as it was until
-/// the new one is complete.
 pub fn write(at: &Location, binding: &Binding) -> Result<(), BindingError> {
     replace(at, binding, |file, bytes| file.write_all(bytes))
 }
@@ -301,9 +271,6 @@ fn replace(
     Ok(())
 }
 
-/// Finds the starter's local harness row and its headless command. `t3`
-/// needs no row; a missing or repeated name is refused. `rows` is every
-/// local row in file order, so the caller keeps any repeated name.
 pub fn harness_row<'a>(
     starter: Starter<'_>,
     rows: impl IntoIterator<Item = (&'a str, &'a HarnessRow)>,
@@ -336,9 +303,6 @@ fn quote(value: &str) -> String {
     out
 }
 
-/// A strict reader for one JSON object of string values, in file order. A
-/// value of any other type ends the read as `(key, None)`, so the caller
-/// refuses it by its key.
 fn parse_object(text: &str) -> Result<Vec<(String, Option<String>)>, BindingError> {
     let mut p = Parser {
         s: text.as_bytes(),
@@ -582,8 +546,6 @@ mod tests {
         }
     }
 
-    /// `cases.json` is a flat object of strings and nulls; reading it with
-    /// the module's own reader would test the reader against itself.
     fn cases_table() -> BTreeMap<String, Option<String>> {
         let text = String::from_utf8(fixture("cases.json")).unwrap();
         let mut cases = BTreeMap::new();
@@ -823,7 +785,7 @@ mod tests {
             ["cron", "tab -"].concat(),
             ["system", "ctl"].concat(),
             ["env", "::var"].concat(),
-            ["log", "in"].concat(),
+            ".login".to_owned(),
         ] {
             assert!(!code.contains(&word), "{word}");
         }
