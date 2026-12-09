@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,6 +32,7 @@ struct Args {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Stop {
+    spawned: bool,
     exit: i32,
     outcome: &'static str,
     code: &'static str,
@@ -42,6 +43,7 @@ struct Stop {
 impl Stop {
     fn refused(code: &'static str, field: &str, message: impl Into<String>) -> Self {
         Self {
+            spawned: false,
             exit: 5,
             outcome: "refused",
             code,
@@ -52,6 +54,7 @@ impl Stop {
 
     fn failed(code: &'static str, field: &str, message: impl Into<String>) -> Self {
         Self {
+            spawned: false,
             exit: 5,
             outcome: "failed",
             code,
@@ -62,6 +65,7 @@ impl Stop {
 
     fn unreadable(field: &str, message: impl Into<String>) -> Self {
         Self {
+            spawned: false,
             exit: 1,
             outcome: "unreadable",
             code: "fire-read",
@@ -90,12 +94,7 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         Ok(f) => (0, f.outcome, f.agents, Value::Null),
         Err(s) => {
             let refusal = json!({"code": s.code, "field": s.field, "message": s.message});
-            (
-                s.exit,
-                s.outcome,
-                u8::from(s.code == "fire-starter-failed"),
-                refusal,
-            )
+            (s.exit, s.outcome, u8::from(s.spawned), refusal)
         }
     };
     let written = if args.json {
@@ -178,7 +177,7 @@ fn fire(args: &Args) -> Result<Fired, Stop> {
             "the starter is not the one apply bound to this loop",
         ));
     }
-    let loop_path = project.join(bound.loop_file());
+    let loop_path = inside(&project, bound.loop_file())?;
     let bytes = fs::read(&loop_path).map_err(|e| {
         Stop::unreadable(
             "binding.loop_file",
@@ -220,6 +219,44 @@ fn fire(args: &Args) -> Result<Fired, Stop> {
         outcome: "ok",
         agents: 1,
     })
+}
+
+fn inside(project: &Path, file: &str) -> Result<PathBuf, Stop> {
+    let outside = || {
+        Stop::refused(
+            "fire-binding",
+            "binding.loop_file",
+            "the loop file must be a relative path inside the project, through no link",
+        )
+    };
+    if file.contains('\\') {
+        return Err(outside());
+    }
+    let mut path = project.to_path_buf();
+    for segment in file.split('/') {
+        if matches!(segment, "" | "." | "..") {
+            return Err(outside());
+        }
+        path.push(segment);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            Ok(_) => return Err(outside()),
+            Err(e) => {
+                return Err(Stop::unreadable(
+                    "binding.loop_file",
+                    format!("cannot read the loop file: {e}"),
+                ));
+            }
+        }
+    }
+    match fs::canonicalize(&path) {
+        Ok(real) if real.starts_with(project) => Ok(real),
+        Ok(_) => Err(outside()),
+        Err(e) => Err(Stop::unreadable(
+            "binding.loop_file",
+            format!("cannot read the loop file: {e}"),
+        )),
+    }
 }
 
 fn binding_stop(e: BindingError) -> Stop {
@@ -531,7 +568,10 @@ fn start(
         }
     };
     let (program, args) = argv.split_first().expect("a checked command");
-    let failed = |why: String| Stop::failed("fire-starter-failed", "starter", why);
+    let failed = |why: String| Stop {
+        spawned: true,
+        ..Stop::failed("fire-starter-failed", "starter", why)
+    };
     match launch(
         program,
         args,
@@ -547,7 +587,11 @@ fn start(
             }),
         )),
         Ok(Ran::TimedOut) => Err(failed("the starter timed out".to_owned())),
-        Err(e) => Err(failed(format!("the starter did not start: {e}"))),
+        Err(e) => Err(Stop::failed(
+            "fire-starter-failed",
+            "starter",
+            format!("the starter did not start: {e}"),
+        )),
     }
 }
 
