@@ -321,3 +321,76 @@ fn a_repeated_harness_row_is_refused_before_the_check_runs() {
     assert!(!f.sb.0.join("home.ran").exists());
     assert_eq!(f.ok_log(), "");
 }
+
+#[test]
+fn a_loop_file_outside_the_project_is_refused_before_its_check_runs() {
+    let check = "#!/bin/sh\nprintf ran > \"$HOME.ran\"\nprintf x\n";
+    let mut got = Vec::new();
+    for case in ["absolute", "dotdot", "linked dir", "linked file"] {
+        let f = Fire::new(Some(check));
+        let outside = f.sb.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        for name in ["syn.md", "check.sh"] {
+            fs::copy(f.project.join("loops").join(name), outside.join(name)).unwrap();
+        }
+        let rel = match case {
+            "absolute" => outside.join("syn.md").to_str().unwrap().to_owned(),
+            "dotdot" => "../outside/syn.md".to_owned(),
+            "linked dir" => {
+                std::os::unix::fs::symlink(&outside, f.project.join("loops/out")).unwrap();
+                "loops/out/syn.md".to_owned()
+            }
+            _ => {
+                let link = f.project.join("loops/link.md");
+                std::os::unix::fs::symlink(outside.join("syn.md"), link).unwrap();
+                "loops/link.md".to_owned()
+            }
+        };
+        let bytes = fs::read(outside.join("syn.md")).unwrap();
+        let at = locate(&f.project, ID).unwrap();
+        write(&at, &Binding::new(ID, &rel, &bytes, Starter::T3).unwrap()).unwrap();
+        let (code, doc, _) = f.fire(Some("t3"));
+        got.push((
+            case,
+            code,
+            doc["refusal"]["field"].as_str().map(str::to_owned),
+            f.sb.0.join("home.ran").exists() || !f.calls("t3").is_empty() || !f.ok_log().is_empty(),
+        ));
+    }
+    let want = ["absolute", "dotdot", "linked dir", "linked file"]
+        .map(|case| (case, 5, Some("binding.loop_file".to_owned()), false));
+    assert_eq!(got, want, "(case, exit, field, check or agent ran)");
+}
+
+#[test]
+fn a_starter_that_cannot_be_spawned_reports_no_agent() {
+    let mut got = Vec::new();
+    for starter in ["t3", "harness:syn"] {
+        let f = Fire::new(Some("#!/bin/sh\nprintf x\n"));
+        f.bind(Starter::parse(Some(starter)).unwrap());
+        fs::remove_file(f.sb.0.join("bin/t3")).unwrap();
+        fs::remove_file(f.sb.0.join("bin/syn-harness")).unwrap();
+        let (code, doc, _) = f.fire(Some(starter));
+        let refusal = doc["refusal"]["code"].as_str().map(str::to_owned);
+        got.push((
+            starter,
+            code,
+            refusal,
+            doc["agents_started"].as_u64(),
+            f.ok_log(),
+        ));
+    }
+    let want = ["t3", "harness:syn"].map(|s| {
+        (
+            s,
+            5,
+            Some("fire-starter-failed".to_owned()),
+            Some(0),
+            String::new(),
+        )
+    });
+    assert_eq!(
+        got, want,
+        "(starter, exit, refusal, agents_started, ok log)"
+    );
+}
