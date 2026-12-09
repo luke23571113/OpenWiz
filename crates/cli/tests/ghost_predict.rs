@@ -10,18 +10,18 @@ use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use openwiz_cli::ghost::context::ContextStore;
 use openwiz_cli::ghost::engine::GhostEngine;
 use openwiz_cli::ghost::http::{bind_loopback, serve_with_shutdown};
 use openwiz_cli::ghost::pairing::PairingStore;
-use openwiz_cli::ghost::predict::parse_loopback_endpoint;
+use openwiz_cli::ghost::predict::{handle_with_dirs, parse_loopback_endpoint};
 use openwiz_cli::ghost::protocol::ContextPack;
 use openwiz_cli::ghost::stdio::run_stdio;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -52,24 +52,19 @@ impl Env {
         self.put("state/ghost/settings.json", v);
     }
     fn ask(&self) -> Value {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_openwiz"));
-        cmd.args(["ghost", "--stdio"])
-            .current_dir(self.p("checkout"));
-        cmd.env("OPENWIZ_STATE_DIR", self.p("state"))
-            .env("PATH", self.p("bin"));
-        let mut c = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let req = b"{\"id\":\"c1\",\"route\":\"predict\",\"body\":{\"surface\":\"t3-code\"}}\n";
-        c.stdin.take().unwrap().write_all(req).unwrap();
-        let out = c.wait_with_output().unwrap();
-        assert!(out.status.success());
-        let env: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(env["status"], 200, "{env}");
-        assert_resp(&env["body"]);
-        env["body"].clone()
+        let ctx = ContextStore::from_pack(ContextPack::empty("ctx-local"));
+        let mut seq = 1u64;
+        let (st, body) = handle_with_dirs(
+            json!({"surface": "t3-code"}),
+            &ctx,
+            &mut seq,
+            0.30,
+            Some(&self.p("checkout")),
+            Some(&self.p("state/ghost")),
+        );
+        assert_eq!(st, 200);
+        assert_resp(&body);
+        body
     }
     fn expect(&self, src: &str, prompt: &str) {
         assert_pred(&self.ask(), src, prompt);

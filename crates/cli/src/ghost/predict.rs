@@ -1,7 +1,9 @@
+use std::collections::HashSet;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,10 +19,12 @@ mod model;
 
 pub const SCHEMA_ID: &str = "openwiz.next-prompt.v1";
 pub const MIN_CONFIDENCE: f64 = 0.30;
+const FEED_SCHEMA_ID: &str = "openwiz.feed.v1";
+const STATES_SCHEMA_ID: &str = "openwiz.states.v1";
+const WITHHELD_TITLE: &str = "Title withheld by the privacy guard";
 const DEFAULT_MODEL: &str = "Qwen3-0.6B-Q4_K_M";
 const DEFAULT_LOGPROB_GATE: f64 = -0.35;
 const PLACEHOLDER: &str = "ask anything";
-const MAX_LOCAL_FILES: usize = 64;
 const MAX_LOCAL_FILE_BYTES: u64 = 256 * 1024;
 const MAX_PROMPT_CHARS: usize = 200;
 
@@ -66,32 +70,200 @@ pub struct PredictResponse {
     pub prediction: Option<Prediction>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DecisionRequest {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FeedCardKind {
+    SpecToApprove,
+    PrReadyToMerge,
+    Release,
+    KeyNeeded,
+    SettingProposal,
+    Blocker,
+    QuotaSwitch,
+    DriverSuggestion,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedRecord {
+    pub repository: String,
+    pub number: u64,
+    pub comment_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedCard {
     pub id: String,
-    pub question: String,
-    pub recommendation: Option<String>,
+    pub kind: FeedCardKind,
+    pub needs_owner: bool,
+    pub title: String,
+    pub link: String,
+    pub record: FeedRecord,
+    pub since: String,
+    pub resolved_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FeedItem {
-    pub summary: String,
-    pub action: Option<String>,
-    pub urgent: bool,
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedBudget {
+    used: u64,
+    allowed: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StateItem {
-    pub subject: String,
-    pub status: String,
-    pub blocker: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedUnavailable {
+    source: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedDoc {
+    schema: String,
+    read_at: String,
+    budget: FeedBudget,
+    cards: Vec<FeedCard>,
+    unavailable: Vec<FeedUnavailable>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketState {
+    Waiting,
+    Ready,
+    Building,
+    Ci,
+    Review,
+    Fix,
+    Merged,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemKind {
+    Blocked,
+    Failing,
+    Stale,
+    Held,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketProblem {
+    pub kind: ProblemKind,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatePullRequest {
+    pub repo: String,
+    pub number: u64,
+    pub merged_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateTicket {
+    pub number: u64,
+    pub spec: u64,
+    pub version: String,
+    pub title: String,
+    pub blockers: Vec<u64>,
+    pub state: TicketState,
+    pub problem: Option<TicketProblem>,
+    pub pull_request: Option<StatePullRequest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    Builder,
+    Reviewer,
+    Fixer,
+    Fleet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Queued,
+    Building,
+    Ci,
+    Review,
+    Fix,
+    Merge,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateRecord {
+    kind: String,
+    repo: String,
+    number: u64,
+    #[serde(default)]
+    id: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateAgent {
+    pub name: String,
+    pub role: AgentRole,
+    pub ticket: Option<u64>,
+    pub pull_request: Option<StatePullRequest>,
+    pub state: AgentState,
+    pub since: String,
+    record: StateRecord,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateTrack {
+    spec: u64,
+    tickets: Vec<u64>,
+    agents: Vec<String>,
+    needs_owner: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateUnavailable {
+    kind: String,
+    #[serde(rename = "ref")]
+    reference: String,
+    source: String,
+    reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatesBudget {
+    limit: u64,
+    used: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatesDoc {
+    schema: String,
+    read_at: String,
+    budget: StatesBudget,
+    tickets: Vec<StateTicket>,
+    agents: Vec<StateAgent>,
+    tracks: Vec<StateTrack>,
+    unavailable: Vec<StateUnavailable>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalContext {
-    pub decisions: Vec<DecisionRequest>,
-    pub feed: Vec<FeedItem>,
-    pub states: Vec<StateItem>,
+    pub feed_cards: Vec<FeedCard>,
+    pub state_tickets: Vec<StateTicket>,
+    pub state_agents: Vec<StateAgent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,14 +295,22 @@ pub fn handle(
     let ghost_dir = crate::state::default_state_dir(&|k| std::env::var_os(k))
         .ok()
         .map(|d| d.join("ghost"));
-    handle_with_dir(body, context, next_id, threshold, ghost_dir.as_deref())
+    handle_with_dirs(
+        body,
+        context,
+        next_id,
+        threshold,
+        Some(Path::new(".")),
+        ghost_dir.as_deref(),
+    )
 }
 
-pub fn handle_with_dir(
+pub fn handle_with_dirs(
     body: Value,
     context: &ContextStore,
     next_id: &mut u64,
     threshold: f64,
+    checkout_dir: Option<&Path>,
     ghost_dir: Option<&Path>,
 ) -> (u16, Value) {
     if let Err(e) = serde_json::from_value::<PredictRequest>(body) {
@@ -140,7 +320,7 @@ pub fn handle_with_dir(
         )
         .into_response();
     }
-    let local = ghost_dir.map(load_local_context).unwrap_or_default();
+    let local = checkout_dir.map(load_local_context).unwrap_or_default();
     let settings = ghost_dir
         .map(|d| load_local_settings(&d.join("settings.json")))
         .unwrap_or_default();
@@ -207,18 +387,19 @@ pub fn predict_next(
     }
 }
 
-pub fn load_local_context(ghost_dir: &Path) -> LocalContext {
-    let mut ctx = LocalContext::default();
-    for text in read_regular_files(&ghost_dir.join("decisions")) {
-        parse_decisions(&text, &mut ctx.decisions);
+pub fn load_local_context(checkout_dir: &Path) -> LocalContext {
+    let openwiz = checkout_dir.join(".openwiz");
+    let feed_cards = read_regular_file(&openwiz.join("feed.v1.json"))
+        .and_then(|text| parse_feed_v1(&text))
+        .unwrap_or_default();
+    let (state_tickets, state_agents) = read_regular_file(&openwiz.join("states.v1.json"))
+        .and_then(|text| parse_states_v1(&text))
+        .unwrap_or_default();
+    LocalContext {
+        feed_cards,
+        state_tickets,
+        state_agents,
     }
-    for text in read_regular_files(&ghost_dir.join("feed")) {
-        parse_feed(&text, &mut ctx.feed);
-    }
-    for text in read_regular_files(&ghost_dir.join("states")) {
-        parse_states(&text, &mut ctx.states);
-    }
-    ctx
 }
 
 pub fn load_local_settings(path: &Path) -> LocalSettings {
@@ -328,33 +509,6 @@ fn collect_candidates(
         }
     };
 
-    for d in &local.decisions {
-        let (id, q) = (clean_line(&d.id), clean_line(&d.question));
-        if let Some(rec) = d
-            .recommendation
-            .as_deref()
-            .map(clean_line)
-            .filter(|s| !s.is_empty())
-        {
-            let text = if id.is_empty() {
-                rec
-            } else {
-                format!("{id} {rec}")
-            };
-            push(
-                text,
-                PredictionSource::OpenDecisionRequest,
-                if asks { 0.96 } else { 0.94 },
-            );
-        } else if !q.is_empty() {
-            let text = if id.is_empty() {
-                q
-            } else {
-                format!("Decide {id}: {q}")
-            };
-            push(text, PredictionSource::OpenDecisionRequest, 0.82);
-        }
-    }
     for g in &pack.open_work.grills {
         let (code, rec, q) = (
             clean_line(&g.code),
@@ -375,37 +529,14 @@ fn collect_candidates(
             );
         }
     }
-    for s in &local.states {
-        let (subj, st) = (clean_line(&s.subject), clean_line(&s.status));
-        if subj.is_empty() {
-            continue;
+    for t in &local.state_tickets {
+        if let Some((prompt, conf)) = ticket_candidate(t) {
+            push(prompt, PredictionSource::FactoryStates, conf);
         }
-        if let Some(why) = s
-            .blocker
-            .as_deref()
-            .map(clean_line)
-            .filter(|b| !b.is_empty())
-        {
-            push(
-                format!("Unblock {subj}: {why}"),
-                PredictionSource::FactoryStates,
-                0.86,
-            );
-        } else if matches!(
-            st.to_ascii_lowercase().as_str(),
-            "blocked" | "failing" | "red" | "needs_attention"
-        ) {
-            push(
-                format!("Check {st} state on {subj}"),
-                PredictionSource::FactoryStates,
-                0.82,
-            );
-        } else {
-            push(
-                format!("Where are we on {subj}?"),
-                PredictionSource::FactoryStates,
-                0.68,
-            );
+    }
+    for a in &local.state_agents {
+        if let Some((prompt, conf)) = agent_candidate(a) {
+            push(prompt, PredictionSource::FactoryStates, conf);
         }
     }
     for t in &pack.open_work.tickets {
@@ -434,20 +565,9 @@ fn collect_candidates(
             );
         }
     }
-    for f in &local.feed {
-        let (act, sum) = (f.action.as_deref().map(clean_line), clean_line(&f.summary));
-        if let Some(a) = act.filter(|s| !s.is_empty()) {
-            push(
-                a,
-                PredictionSource::FactoryFeed,
-                if f.urgent { 0.84 } else { 0.78 },
-            );
-        } else if !sum.is_empty() {
-            push(
-                format!("Review {sum}"),
-                PredictionSource::FactoryFeed,
-                if f.urgent { 0.80 } else { 0.72 },
-            );
+    for card in &local.feed_cards {
+        if let Some((prompt, conf)) = feed_card_candidate(card) {
+            push(prompt, PredictionSource::FactoryFeed, conf);
         }
     }
     for (i, t) in pack
@@ -474,15 +594,83 @@ fn collect_candidates(
     out
 }
 
+fn feed_card_candidate(card: &FeedCard) -> Option<(String, f64)> {
+    if !card.needs_owner || card.resolved_at.is_some() {
+        return None;
+    }
+    let raw_title = clean_line(&card.title);
+    let suffix = if raw_title.is_empty() || raw_title == WITHHELD_TITLE {
+        String::new()
+    } else {
+        format!(": {raw_title}")
+    };
+    let n = card.record.number;
+    match card.kind {
+        FeedCardKind::PrReadyToMerge => Some((format!("Merge PR #{n}{suffix}"), 0.84)),
+        FeedCardKind::SpecToApprove => Some((format!("Approve spec #{n}{suffix}"), 0.84)),
+        FeedCardKind::Release => Some((format!("Review release #{n}{suffix}"), 0.84)),
+        FeedCardKind::Blocker => Some((format!("Unblock #{n}{suffix}"), 0.84)),
+        FeedCardKind::KeyNeeded => Some((format!("Provide key for #{n}{suffix}"), 0.80)),
+        FeedCardKind::SettingProposal => Some((format!("Decide setting #{n}{suffix}"), 0.80)),
+        FeedCardKind::QuotaSwitch | FeedCardKind::DriverSuggestion => None,
+    }
+}
+
+fn ticket_candidate(ticket: &StateTicket) -> Option<(String, f64)> {
+    if matches!(ticket.state, TicketState::Merged | TicketState::Closed) {
+        return None;
+    }
+    let title = clean_line(&ticket.title);
+    let label = if title.is_empty() {
+        format!("#{}", ticket.number)
+    } else {
+        format!("#{} ({title})", ticket.number)
+    };
+    if let Some(problem) = &ticket.problem {
+        let reason = clean_line(&problem.reason);
+        let tail = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(": {reason}")
+        };
+        return match problem.kind {
+            ProblemKind::Held => Some((format!("Review held {label}{tail}"), 0.88)),
+            ProblemKind::Blocked => Some((format!("Unblock {label}{tail}"), 0.86)),
+            ProblemKind::Failing => Some((format!("Fix failing {label}{tail}"), 0.86)),
+            ProblemKind::Stale => Some((format!("Check stale {label}{tail}"), 0.84)),
+        };
+    }
+    (ticket.state == TicketState::Fix).then(|| (format!("Fix {label}"), 0.82))
+}
+
+fn agent_candidate(agent: &StateAgent) -> Option<(String, f64)> {
+    let name = clean_line(&agent.name);
+    if name.is_empty() || agent.state == AgentState::Done {
+        return None;
+    }
+    match agent.state {
+        AgentState::Merge => {
+            let prompt = match &agent.pull_request {
+                Some(pr) => format!("Merge PR #{} for {name}", pr.number),
+                None => format!("Merge work for {name}"),
+            };
+            Some((prompt, 0.85))
+        }
+        AgentState::Fix => Some((format!("Check {name} needing fixes"), 0.80)),
+        _ => None,
+    }
+}
+
 fn primary_eligible_source(pack: &ContextPack, local: &LocalContext) -> Option<PredictionSource> {
-    if !local.decisions.is_empty() || !pack.open_work.grills.is_empty() {
+    if !pack.open_work.grills.is_empty() {
         Some(PredictionSource::OpenDecisionRequest)
-    } else if !local.states.is_empty()
+    } else if !local.state_tickets.is_empty()
+        || !local.state_agents.is_empty()
         || !pack.open_work.tickets.is_empty()
         || !pack.open_work.specs.is_empty()
     {
         Some(PredictionSource::FactoryStates)
-    } else if !local.feed.is_empty() {
+    } else if !local.feed_cards.is_empty() {
         Some(PredictionSource::FactoryFeed)
     } else if pack
         .conversation
@@ -556,130 +744,113 @@ fn read_regular_file(path: &Path) -> Option<String> {
         .flatten()
 }
 
-fn read_regular_files(dir: &Path) -> Vec<String> {
-    let Ok(meta) = fs::symlink_metadata(dir) else {
-        return Vec::new();
-    };
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-        return Vec::new();
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .take(MAX_LOCAL_FILES)
-        .filter_map(|p| read_regular_file(&p))
-        .collect()
-}
-
-fn json_rows(text: &str) -> Vec<Value> {
-    if let Ok(val) = serde_json::from_str::<Value>(text) {
-        return match val {
-            Value::Array(items) => items,
-            Value::Object(mut map) => match map.remove("items").or_else(|| map.remove("entries")) {
-                Some(Value::Array(items)) => items,
-                _ => vec![Value::Object(map)],
-            },
-            _ => Vec::new(),
-        };
-    }
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .collect()
-}
-
-fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|k| obj.get(*k).and_then(Value::as_str))
-}
-
-fn parse_decisions(text: &str, out: &mut Vec<DecisionRequest>) {
-    for row in json_rows(text) {
-        let Some(obj) = row.as_object() else { continue };
-        if str_field(obj, &["status"])
-            .is_some_and(|s| !matches!(s.to_ascii_lowercase().as_str(), "open" | "pending"))
-        {
-            continue;
-        }
-        let id = str_field(obj, &["id", "code"]).unwrap_or("").to_owned();
-        let question = str_field(obj, &["question"]).unwrap_or("").to_owned();
-        let recommendation = str_field(obj, &["recommendation", "recommended"]).map(str::to_owned);
-        if !question.trim().is_empty()
-            || recommendation
-                .as_deref()
-                .is_some_and(|r| !r.trim().is_empty())
-        {
-            out.push(DecisionRequest {
-                id,
-                question,
-                recommendation,
-            });
-        }
+struct NoDupKeys;
+impl<'de> DeserializeSeed<'de> for NoDupKeys {
+    type Value = ();
+    fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_any(NoDupVisitor)
     }
 }
 
-fn parse_feed(text: &str, out: &mut Vec<FeedItem>) {
-    let rows = json_rows(text);
-    if rows.is_empty() {
-        if let Some(line) = text
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with(['#', '{']))
-        {
-            out.push(FeedItem {
-                summary: line.to_owned(),
-                action: None,
-                urgent: false,
-            });
-        }
-        return;
+struct NoDupVisitor;
+impl<'de> Visitor<'de> for NoDupVisitor {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON without duplicate object keys")
     }
-    for row in rows {
-        let Some(obj) = row.as_object() else { continue };
-        if obj.get("resolved").and_then(Value::as_bool) == Some(true) {
-            continue;
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq.next_element_seed(NoDupKeys)?.is_some() {}
+        Ok(())
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(de::Error::custom("duplicate object key"));
+            }
+            map.next_value_seed(NoDupKeys)?;
         }
-        let summary = str_field(obj, &["summary", "message"])
-            .unwrap_or("")
-            .to_owned();
-        let action = str_field(obj, &["action", "prompt"]).map(str::to_owned);
-        let urgent = obj.get("urgent").and_then(Value::as_bool).unwrap_or(false);
-        if !summary.trim().is_empty() || action.as_deref().is_some_and(|a| !a.trim().is_empty()) {
-            out.push(FeedItem {
-                summary,
-                action,
-                urgent,
-            });
-        }
+        Ok(())
     }
 }
 
-fn parse_states(text: &str, out: &mut Vec<StateItem>) {
-    for row in json_rows(text) {
-        let Some(obj) = row.as_object() else { continue };
-        let status = str_field(obj, &["status"]).unwrap_or("open").to_owned();
+fn parse_strict_json<T: for<'de> Deserialize<'de>>(text: &str) -> Option<T> {
+    let mut check = serde_json::Deserializer::from_str(text);
+    NoDupKeys.deserialize(&mut check).ok()?;
+    check.end().ok()?;
+    serde_json::from_str::<T>(text).ok()
+}
+
+fn parse_feed_v1(text: &str) -> Option<Vec<FeedCard>> {
+    let doc: FeedDoc = parse_strict_json(text)?;
+    if doc.schema != FEED_SCHEMA_ID
+        || doc.read_at.trim().is_empty()
+        || doc.budget.allowed == 0
+        || doc.budget.used > doc.budget.allowed
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let mut open = Vec::new();
+    for card in doc.cards {
+        if card.id.is_empty() || card.record.number == 0 || !ids.insert(card.id.clone()) {
+            return None;
+        }
+        if card.resolved_at.is_some() && card.needs_owner {
+            return None;
+        }
         if matches!(
-            status.to_ascii_lowercase().as_str(),
-            "done" | "merged" | "closed" | "resolved"
-        ) {
-            continue;
+            card.kind,
+            FeedCardKind::QuotaSwitch | FeedCardKind::DriverSuggestion
+        ) && card.needs_owner
+        {
+            return None;
         }
-        let subject = str_field(obj, &["subject", "title", "name"])
-            .unwrap_or("")
-            .to_owned();
-        let blocker = str_field(obj, &["blocker"]).map(str::to_owned);
-        if !subject.trim().is_empty() {
-            out.push(StateItem {
-                subject,
-                status,
-                blocker,
-            });
+        if card.needs_owner && card.resolved_at.is_none() {
+            open.push(card);
         }
     }
+    Some(open)
+}
+
+fn parse_states_v1(text: &str) -> Option<(Vec<StateTicket>, Vec<StateAgent>)> {
+    let doc: StatesDoc = parse_strict_json(text)?;
+    if doc.schema != STATES_SCHEMA_ID
+        || doc.read_at.trim().is_empty()
+        || doc.budget.limit == 0
+        || doc.budget.used > doc.budget.limit
+    {
+        return None;
+    }
+    let tickets = doc
+        .tickets
+        .into_iter()
+        .filter(|t| ticket_candidate(t).is_some())
+        .collect();
+    let agents = doc
+        .agents
+        .into_iter()
+        .filter(|a| agent_candidate(a).is_some())
+        .collect();
+    Some((tickets, agents))
 }
 
 fn fetch_model_prediction(
@@ -701,32 +872,32 @@ fn fetch_model_prediction(
     settings.confidence_threshold = cutoff;
 
     let mut phrases = pack.skill.phrases.clone();
-    for f in &local.feed {
-        if !f.summary.trim().is_empty() {
-            phrases.push(f.summary.clone());
+    for card in &local.feed_cards {
+        if let Some((prompt, _)) = feed_card_candidate(card) {
+            phrases.push(prompt);
         }
     }
-    let mut grills: Vec<(String, String, String)> = pack
+    let grills: Vec<(String, String, String)> = pack
         .open_work
         .grills
         .iter()
         .map(|g| (g.code.clone(), g.question.clone(), g.recommended.clone()))
         .collect();
-    for d in &local.decisions {
-        grills.push((
-            d.id.clone(),
-            d.question.clone(),
-            d.recommendation.clone().unwrap_or_default(),
-        ));
-    }
     let mut tickets: Vec<(u64, String, String)> = pack
         .open_work
         .tickets
         .iter()
         .map(|t| (t.number, t.title.clone(), t.action.clone()))
         .collect();
-    for s in &local.states {
-        tickets.push((0, s.subject.clone(), s.status.clone()));
+    for t in &local.state_tickets {
+        if let Some((prompt, _)) = ticket_candidate(t) {
+            tickets.push((t.number, t.title.clone(), prompt));
+        }
+    }
+    for a in &local.state_agents {
+        if let Some((prompt, _)) = agent_candidate(a) {
+            tickets.push((a.ticket.unwrap_or(0), a.name.clone(), prompt));
+        }
     }
     let model_pack = model::ContextPack {
         phrases,
