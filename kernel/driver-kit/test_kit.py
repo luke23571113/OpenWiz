@@ -2,6 +2,7 @@
 import argparse
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -443,6 +444,33 @@ class Kit(unittest.TestCase):
         k.scan = broken
         self.assertEqual(k.sampled('start', {}, {}, ('devin', 'kit-canary-0', 'DEVIN_API_KEY')), ('ok', {}))
         self.assertEqual(k.leaks, ["the kit's process watch failed, so it cannot check the driver"])
+
+    def test_without_proc_a_process_caught_exiting_is_not_an_unresolved_file(self):
+        kit = module(os.path.join(HERE, 'kit.py'))
+        kit.PROC, kit.HIDDEN_PAUSE = False, 0
+        unresolved = 'the kit could not resolve a file a process of the driver ran, so it cannot check it'
+
+        def runs(states, cwds):
+            k = kit.Kit.__new__(kit.Kit)
+            k.lock, k.leaks, k.listed_pids = threading.RLock(), [], {7}
+            states, cwds = iter(states), iter(cwds)
+
+            def ps(*flags):
+                if flags == ('-o', 'command='):
+                    return {7: 'python3 reader.py'}
+                state = next(states)
+                return {} if state is None else {7: state}
+            k.ps, k.process_cwd = ps, lambda pid: next(cwds)
+            return list(k.run_processes()), k.leaks
+        forever = itertools.repeat
+        # Caught between dropping its folder and becoming a zombie: no file is unresolved.
+        self.assertEqual(runs(['R', None], forever(None)), ([], []))
+        self.assertEqual(runs(['R', 'Z'], forever(None)), ([], []))
+        self.assertEqual(runs([None], forever(None)), ([], []))
+        # A read that fails once on a live process is read again.
+        self.assertEqual(runs(forever('S'), [None, '/w']), ([('python3 reader.py', '/w')], []))
+        # A live process whose folder never reads still fails closed.
+        self.assertEqual(runs(forever('S'), forever(None)), ([], [unresolved]))
 
     def test_a_script_whose_path_holds_a_space_is_scanned_on_linux_and_macos(self):
         macos = {'PATH': NO_PROC + os.pathsep + self.env['PATH'], 'NO_PROC_PYTHON': sys.executable}
