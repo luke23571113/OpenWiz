@@ -22,6 +22,7 @@ mod schema;
 mod place;
 
 mod context;
+mod context_loads;
 mod fake_loops;
 mod github_token;
 mod init;
@@ -30,6 +31,7 @@ mod loop_apply;
 mod loop_export;
 mod loop_new;
 mod loop_plan;
+mod loop_t3;
 mod loop_validate;
 mod models;
 #[path = "../../contracts/fixtures/models/models_contract.rs"]
@@ -151,7 +153,10 @@ fn cp1_catalogue_covers_the_public_command_flag_and_schema_matrix() {
         ("loop.on", "--json"),
         ("loop.validate", "--catalog --json --help"),
         ("loop.export", "--project --out --json --help"),
-        ("loop.plan", "--project --adopt --json --help"),
+        (
+            "loop.plan",
+            "--project --adopt --runner --context --json --help",
+        ),
         ("loop.apply", "--project --from --adopt --json --help"),
         (
             "loop.export.github-actions",
