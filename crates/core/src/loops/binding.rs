@@ -52,7 +52,7 @@ impl fmt::Display for BindingError {
         match self {
             Self::LoopId => f.write_str("loop id is not a valid loop id"),
             Self::ProjectPath => f.write_str("project directory must be an absolute path"),
-            Self::HomeFolder => write!(f, "{HOME_STATE} is not a directory"),
+            Self::HomeFolder => write!(f, "{HOME_STATE} is not a real directory"),
             Self::Malformed => f.write_str("binding is not one JSON object of string fields"),
             Self::UnknownField(name) => write!(f, "binding has unknown field {name:?}"),
             Self::MissingField(name) => write!(f, "binding is missing field {name:?}"),
@@ -100,11 +100,10 @@ impl Location {
 
 /// Maps an absolute project directory and a loop id to the loop's binding
 /// file and state folder. The project is a home when `.openwiz/home` is a
-/// directory; then the state is there, otherwise in `.openwiz/loops/cron`.
-/// An unreadable `.openwiz/home` is refused rather than guessed.
+/// real directory (not a symlink); then the state is there, otherwise in
+/// `.openwiz/loops/cron`. An unreadable `.openwiz/home` is refused rather
+/// than guessed.
 pub fn locate(project: &Path, id: &str) -> Result<Location, BindingError> {
-    #[allow(unreachable_code, reason = "red stub")]
-    return Err(BindingError::LoopId);
     if !is_id(id) {
         return Err(BindingError::LoopId);
     }
@@ -131,9 +130,9 @@ pub fn locate(project: &Path, id: &str) -> Result<Location, BindingError> {
 /// the explicit starter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
-    pub id: String,
-    pub loop_file: String,
-    pub loop_sha256: String,
+    id: String,
+    loop_file: String,
+    loop_sha256: String,
     starter: String,
 }
 
@@ -178,14 +177,25 @@ impl Binding {
         })
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The loop file's path as apply recorded it.
+    pub fn loop_file(&self) -> &str {
+        &self.loop_file
+    }
+
+    pub fn loop_sha256(&self) -> &str {
+        &self.loop_sha256
+    }
+
     pub fn starter(&self) -> Starter<'_> {
         Starter::parse(Some(&self.starter)).expect("checked when built")
     }
 
     /// Refuses a loop file that changed since apply.
     pub fn verify_loop(&self, loop_bytes: &[u8]) -> Result<(), BindingError> {
-    #[allow(unreachable_code, reason = "red stub")]
-    return Ok(());
         if sha256_hex(loop_bytes) == self.loop_sha256 {
             Ok(())
         } else {
@@ -213,8 +223,6 @@ impl Binding {
     /// Reads one binding record for the loop `id`. Unknown, repeated or
     /// missing fields, another schema and another loop's id are refused.
     pub fn from_json(text: &str, id: &str) -> Result<Self, BindingError> {
-    #[allow(unreachable_code, reason = "red stub")]
-    return Err(BindingError::Malformed);
         let mut values: [Option<String>; 5] = Default::default();
         for (key, value) in parse_object(text)? {
             let Some(at) = FIELDS.iter().position(|f| *f == key) else {
@@ -272,8 +280,6 @@ fn replace(
     binding: &Binding,
     fill: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<(), BindingError> {
-    #[allow(unreachable_code, reason = "red stub")]
-    return Ok(());
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if binding.id != at.id {
         return Err(BindingError::OtherLoop);
@@ -302,8 +308,6 @@ pub fn harness_row<'a>(
     starter: Starter<'_>,
     rows: impl IntoIterator<Item = (&'a str, &'a HarnessRow)>,
 ) -> Result<Option<&'a HarnessRow>, BindingError> {
-    #[allow(unreachable_code, reason = "red stub")]
-    return Ok(None);
     let Starter::Harness(name) = starter else {
         return Ok(None);
     };
@@ -466,7 +470,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        harness_row, locate, read, replace, write, Binding, BindingError, Location, HOME_STATE,
+        Binding, BindingError, HOME_STATE, Location, harness_row, locate, read, replace, write,
     };
     use crate::loops::actions::{Agent, HarnessRow};
     use crate::loops::starter::Starter;
@@ -481,10 +485,8 @@ mod tests {
 
     impl Project {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "openwiz-binding-{}-{name}",
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("openwiz-binding-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -547,7 +549,15 @@ mod tests {
         fs::write(project.0.join(HOME_STATE), "synthetic").unwrap();
         let refused = locate(&project.0, ID).unwrap_err();
         assert_eq!(refused, BindingError::HomeFolder);
-        assert_eq!(refused.to_string(), ".openwiz/home is not a directory");
+        assert_eq!(refused.to_string(), ".openwiz/home is not a real directory");
+        #[cfg(unix)]
+        {
+            fs::remove_file(project.0.join(HOME_STATE)).unwrap();
+            fs::create_dir_all(project.0.join("elsewhere")).unwrap();
+            std::os::unix::fs::symlink(project.0.join("elsewhere"), project.0.join(HOME_STATE))
+                .unwrap();
+            assert_eq!(locate(&project.0, ID), Err(BindingError::HomeFolder));
+        }
     }
 
     #[test]
@@ -584,9 +594,8 @@ mod tests {
             let key = key.trim_start_matches('"').to_owned();
             let value = value.trim_end_matches(',');
             let value = (value != "null").then(|| {
-                value
-                    .trim_matches('"')
-                    .replace("\\\"", "\"")
+                let quoted = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+                quoted.unwrap().replace("\\\"", "\"")
             });
             assert!(cases.insert(key, value).is_none());
         }
@@ -762,7 +771,7 @@ mod tests {
         assert_eq!(harness_row(Starter::T3, []), Ok(None), "t3 needs no row");
         assert_eq!(harness_row(Starter::T3, rows), Ok(None));
 
-        let cases: [(&str, Vec<(&str, &HarnessRow)>, BindingError, &str); 4] = [
+        let cases = [
             (
                 "missing",
                 vec![("other", &other)],
@@ -777,7 +786,11 @@ mod tests {
             ),
             (
                 "ambiguous",
-                vec![("synthetic", &wanted), ("other", &other), ("synthetic", &other)],
+                vec![
+                    ("synthetic", &wanted),
+                    ("other", &other),
+                    ("synthetic", &other),
+                ],
                 BindingError::HarnessAmbiguous,
                 "more than one local harness row has the starter's name",
             ),
