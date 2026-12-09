@@ -463,14 +463,15 @@ class Kit(unittest.TestCase):
             k.ps, k.process_cwd = ps, lambda pid: next(cwds)
             return list(k.run_processes()), k.leaks
         forever = itertools.repeat
-        # Caught between dropping its folder and becoming a zombie: no file is unresolved.
-        self.assertEqual(runs(['R', None], forever(None)), ([], []))
-        self.assertEqual(runs(['R', 'Z'], forever(None)), ([], []))
-        self.assertEqual(runs([None], forever(None)), ([], []))
-        # A read that fails once on a live process is read again.
-        self.assertEqual(runs(forever('S'), [None, '/w']), ([('python3 reader.py', '/w')], []))
-        # A live process whose folder never reads still fails closed.
-        self.assertEqual(runs(forever('S'), forever(None)), ([], [unresolved]))
+        cases = {'gone after one running read': (['R', None], forever(None), ([], [])),
+                 'a zombie after one running read': (['R', 'Z'], forever(None), ([], [])),
+                 'gone at once': ([None], forever(None), ([], [])),
+                 'a read that fails once is read again': (forever('S'), [None, '/w'],
+                                                          ([('python3 reader.py', '/w')], [])),
+                 'a live process that never reads fails closed': (forever('S'), forever(None), ([], [unresolved]))}
+        for name, (states, cwds, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(runs(states, cwds), expected)
 
     def test_a_script_whose_path_holds_a_space_is_scanned_on_linux_and_macos(self):
         macos = {'PATH': NO_PROC + os.pathsep + self.env['PATH'], 'NO_PROC_PYTHON': sys.executable}
