@@ -130,6 +130,12 @@ fn ul1_fleet_wake_loop_file_is_valid_and_editable() {
     let text = std::fs::read_to_string(&path).expect("loops/fleet-wake.md");
     assert!(text.contains("id: \"fleet-wake\""), "{text}");
     assert!(text.contains("*/15 * * * *"), "{text}");
+    assert!(!text.contains("openwiz loop off"), "{text}");
+    assert!(
+        text.contains("room-cli loop pause")
+            && text.contains(".github/workflows/wizloop-fleet-wake.yml"),
+        "{text}"
+    );
     let draft = openwiz_core::loops::draft_from_description(
         "every morning at 8, summarize what merged overnight",
         None,

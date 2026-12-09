@@ -534,15 +534,23 @@ class LinuxArm(Bundles):
         first = installer.install_project_loops(project, ROOT / 'loops')
         self.assertEqual(first, {'created': ['loops/fleet-wake.md'], 'unchanged': [], 'kept': []})
         wake = project / 'loops/fleet-wake.md'
-        self.assertEqual(wake.read_bytes(), (ROOT / 'loops/fleet-wake.md').read_bytes())
+        shipped = (ROOT / 'loops/fleet-wake.md').read_bytes()
+        self.assertEqual(wake.read_bytes(), shipped)
+        self.assertEqual(installer.DEFAULT_FLEET_WAKE, shipped)
+        self.assertNotIn(b'openwiz loop off', installer.DEFAULT_FLEET_WAKE)
+        self.assertIn(b'room-cli loop pause', installer.DEFAULT_FLEET_WAKE)
+        self.assertIn(b'.github/workflows/wizloop-fleet-wake.yml', installer.DEFAULT_FLEET_WAKE)
 
         second = installer.install_project_loops(project, ROOT / 'loops')
         self.assertEqual(second, {'created': [], 'unchanged': ['loops/fleet-wake.md'], 'kept': []})
 
-        edited = wake.read_text(encoding='utf-8').replace('*/15 * * * *', '*/30 * * * *')
+        edited = wake.read_text(encoding='utf-8').replace('*/15 * * * *', '*/30 * * * *') + '\nDisabled on host.\n'
         wake.write_text(edited, encoding='utf-8')
         third = installer.install_project_loops(project, ROOT / 'loops')
         self.assertEqual(third, {'created': [], 'unchanged': [], 'kept': ['loops/fleet-wake.md']})
+        self.assertEqual(wake.read_text(encoding='utf-8'), edited)
+        fallback = installer.install_project_loops(project, None)
+        self.assertEqual(fallback, {'created': [], 'unchanged': [], 'kept': ['loops/fleet-wake.md']})
         self.assertEqual(wake.read_text(encoding='utf-8'), edited)
 
         link_project = self.root / 'link-project'

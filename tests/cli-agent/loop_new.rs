@@ -380,3 +380,284 @@ fn loop_new_failure_paths_preserve_files_and_allow_safe_retry() {
         "existing\n"
     );
 }
+
+fn write_synthetic_harnesses(path: &Path) {
+    fs::write(
+        path,
+        json!({
+            "synthetic": {
+                "command": ["syn-agent", "--prompt"],
+                "login": [],
+                "agent": {"provider": "syn-provider", "model": "syn-model", "reasoning": "medium"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn loop_new_github_actions_writes_inside_repo_dir_from_other_cwd() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.clone();
+    let bin = root.join("bin");
+    let other_cwd = root.join("elsewhere");
+    let project = root.join("project");
+    fs::create_dir_all(&other_cwd).unwrap();
+    fs::create_dir_all(project.join(".github/workflows")).unwrap();
+    fs::write(project.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+    let harnesses = project.join("harnesses.json");
+    write_synthetic_harnesses(&harnesses);
+
+    let run_one = run_in(
+        &other_cwd,
+        &bin,
+        &[
+            "loop",
+            "new",
+            "every morning at 8, summarize what merged overnight",
+            "--id",
+            "morning-summary",
+            "--runner",
+            "github-actions",
+            "--repo-dir",
+            project.to_str().unwrap(),
+            "--starter",
+            "harness:synthetic",
+            "--harnesses",
+            harnesses.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(
+        run_one.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run_one.stdout),
+        String::from_utf8_lossy(&run_one.stderr)
+    );
+    assert!(!other_cwd.join("morning-summary.md").exists());
+    assert!(project.join("morning-summary.md").is_file());
+    assert!(
+        project
+            .join(".github/workflows/wizloop-morning-summary.yml")
+            .is_file()
+    );
+
+    fs::create_dir_all(project.join("loops")).unwrap();
+    let run_rel = run_in(
+        &other_cwd,
+        &bin,
+        &[
+            "loop",
+            "new",
+            "every morning at 9, triage issues",
+            "--id",
+            "triage-issues",
+            "--out",
+            "loops/custom-triage.md",
+            "--runner",
+            "github-actions",
+            "--repo-dir",
+            project.to_str().unwrap(),
+            "--starter",
+            "harness:synthetic",
+            "--harnesses",
+            harnesses.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(
+        run_rel.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&run_rel.stdout),
+        String::from_utf8_lossy(&run_rel.stderr)
+    );
+    assert!(!other_cwd.join("loops/custom-triage.md").exists());
+    assert!(project.join("loops/custom-triage.md").is_file());
+    assert!(
+        project
+            .join(".github/workflows/wizloop-triage-issues.yml")
+            .is_file()
+    );
+
+    let esc = run_in(
+        &other_cwd,
+        &bin,
+        &[
+            "loop",
+            "new",
+            "every morning at 9, escape test",
+            "--id",
+            "escape-test",
+            "--out",
+            "../outside.md",
+            "--runner",
+            "github-actions",
+            "--repo-dir",
+            project.to_str().unwrap(),
+            "--starter",
+            "harness:synthetic",
+            "--harnesses",
+            harnesses.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_ne!(esc.status.code(), Some(0));
+    assert!(!root.join("outside.md").exists());
+
+    let dup = run_in(
+        &other_cwd,
+        &bin,
+        &[
+            "loop",
+            "new",
+            "every morning at 10, duplicate",
+            "--id",
+            "morning-summary",
+            "--out",
+            "loops/custom-triage.md",
+            "--runner",
+            "github-actions",
+            "--repo-dir",
+            project.to_str().unwrap(),
+            "--starter",
+            "harness:synthetic",
+            "--harnesses",
+            harnesses.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(dup.status.code(), Some(5));
+
+    let bad_repo = run_in(
+        &other_cwd,
+        &bin,
+        &[
+            "loop",
+            "new",
+            "every morning at 8, missing runner",
+            "--repo-dir",
+            project.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(bad_repo.status.code(), Some(2));
+}
+
+#[test]
+fn loop_new_apply_failure_surfaces_error_rolls_back_file_and_allows_retry() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.clone();
+    let bin = root.join("bin");
+    fs::create_dir_all(root.join("loops")).unwrap();
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    let harnesses = root.join("harnesses.json");
+    write_synthetic_harnesses(&harnesses);
+
+    fs::set_permissions(
+        root.join(".github/workflows"),
+        fs::Permissions::from_mode(0o500),
+    )
+    .unwrap();
+    let args = [
+        "loop",
+        "new",
+        "every morning at 8, summarize what merged overnight",
+        "--id",
+        "morning-summary",
+        "--runner",
+        "github-actions",
+        "--repo-dir",
+        ".",
+        "--starter",
+        "harness:synthetic",
+        "--harnesses",
+        "harnesses.json",
+        "--yes",
+    ];
+    let failed = run_in(&root, &bin, &args);
+    fs::set_permissions(
+        root.join(".github/workflows"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(failed.status.code(), Some(5));
+    let failed_err = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        failed_err.contains("could not write"),
+        "expected apply error on stderr, got: {failed_err:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&failed.stdout).contains("written"),
+        "stdout should not report written after rollback: {}",
+        String::from_utf8_lossy(&failed.stdout)
+    );
+    assert!(!root.join("loops/morning-summary.md").exists());
+
+    let retry = run_in(&root, &bin, &args);
+    assert_eq!(
+        retry.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&retry.stdout),
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    assert!(root.join("loops/morning-summary.md").is_file());
+    assert!(
+        root.join(".github/workflows/wizloop-morning-summary.yml")
+            .is_file()
+    );
+
+    let sandbox_cr = Sandbox::new();
+    let root_cr = sandbox_cr.0.clone();
+    let bin_cr = root_cr.join("bin");
+    fs::create_dir_all(root_cr.join("loops")).unwrap();
+    let refuse_scenario = json!({
+        "synthetic_assumptions": ["UL1 synthetic Cloudroom refusal"],
+        "responses": [
+            {"argv": ["loop", "list", "--json"], "exit_code": 0, "stdout": "{\"automations\":[]}", "stderr": ""},
+            {"any_loop_write": "create", "exit_code": 1, "stdout": "", "stderr": "quota exceeded"}
+        ]
+    });
+    fs::write(root_cr.join("refuse.json"), refuse_scenario.to_string()).unwrap();
+    fs::write(
+        bin_cr.join("fake-room-cli.scenario"),
+        root_cr.join("refuse.json").to_str().unwrap(),
+    )
+    .unwrap();
+    let _ = fs::remove_file(bin_cr.join("fake-room-cli"));
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_fake-room-cli"),
+        bin_cr.join("fake-room-cli"),
+    )
+    .unwrap();
+    fs::remove_file(bin_cr.join("room-cli")).unwrap();
+    place::place_script(
+        &bin_cr.join("room-cli"),
+        &format!("#!/bin/sh\nexec '{}/fake-room-cli' \"$@\"\n", bin_cr.display()),
+    );
+    let _ = dirs::private_dir(root_cr.join("tmp"));
+
+    let cr_failed = run_in(
+        &root_cr,
+        &bin_cr,
+        &[
+            "loop",
+            "new",
+            "every morning at 8, summarize what merged overnight",
+            "--id",
+            "cr-summary",
+            "--project",
+            PROJECT,
+            "--yes",
+        ],
+    );
+    assert_eq!(cr_failed.status.code(), Some(5));
+    let cr_err = String::from_utf8_lossy(&cr_failed.stderr);
+    assert!(
+        cr_err.contains("quota exceeded"),
+        "expected Cloudroom refusal on stderr, got: {cr_err:?}"
+    );
+    assert!(!root_cr.join("loops/cr-summary.md").exists());
+}
