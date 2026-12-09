@@ -9,7 +9,7 @@ use super::{ROOT, Sandbox, fixture_cli, place, schema};
 
 const ID: &str = "syn-fire";
 const SECRET: &str = "syn-secret-value-5f1";
-const RECORD: &str = "#!/bin/sh\n{ printf 'argv:'; for a in \"$@\"; do printf '[%s]' \"$a\"; done; printf '\\ntoken:%s login:%s other:%s\\n' \"${SYN_TOKEN:+set}\" \"${SYN_LOGIN:+set}\" \"${SYN_OTHER:+set}\"; while IFS= read -r l; do printf 'stdin:%s\\n' \"$l\"; done; } >> \"$0.calls\"\nexit \"${FAKE_EXIT:-0}\"\n";
+const RECORD: &str = "#!/bin/sh\n{ printf 'argv:'; for a in \"$@\"; do printf '[%s]' \"$a\"; done; printf '\\ntoken:%s login:%s other:%s\\n' \"${SYN_TOKEN:+set}\" \"${SYN_LOGIN:+set}\" \"${SYN_OTHER:+set}\"; while IFS= read -r l; do printf 'stdin:%s\\n' \"$l\"; done; } >> \"$0.calls\"\nexit 0\n";
 
 struct Fire {
     sb: Sandbox,
@@ -44,10 +44,14 @@ impl Fire {
     fn bind(&self, starter: Starter<'_>) {
         let bytes = fs::read(self.project.join("loops/syn.md")).unwrap();
         let at = locate(&self.project, ID).unwrap();
-        write(&at, &Binding::new(ID, "loops/syn.md", &bytes, starter).unwrap()).unwrap();
+        write(
+            &at,
+            &Binding::new(ID, "loops/syn.md", &bytes, starter).unwrap(),
+        )
+        .unwrap();
     }
 
-    fn fire(&self, starter: Option<&str>, fake_exit: &str) -> (i32, Value, String) {
+    fn fire(&self, starter: Option<&str>) -> (i32, Value, String) {
         let mut args = vec!["loop", "fire", ID, "--json", "--project"];
         let project = self.project.to_str().unwrap();
         args.push(project);
@@ -62,19 +66,23 @@ impl Fire {
             .env("SYN_TOKEN", SECRET)
             .env("SYN_LOGIN", "syn-login")
             .env("SYN_OTHER", "syn-other")
-            .env("FAKE_EXIT", fake_exit)
             .current_dir(&self.sb.0)
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
         assert!(!text.contains(SECRET), "{text}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{text}"));
         let against: Value = serde_json::from_str(
             &fs::read_to_string(Path::new(ROOT).join("contracts/loop-cli.v1.schema.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(schema::validate(&against, &doc), Vec::<String>::new(), "{doc:#}");
+        assert_eq!(
+            schema::validate(&against, &doc),
+            Vec::<String>::new(),
+            "{doc:#}"
+        );
         let code = out.status.code().unwrap();
         assert_eq!(doc["exit_code"], code);
         (code, doc, text)
@@ -103,18 +111,26 @@ fn lines_end(log: &str, endings: &[&str]) {
 fn a_quiet_check_starts_no_agent_and_appends_a_quiet_line() {
     let f = Fire::new(Some("#!/bin/sh\nexit 1\n"));
     f.bind(Starter::T3);
-    let (code, doc, _) = f.fire(Some("t3"), "0");
-    assert_eq!((code, &doc["outcome"], &doc["agents_started"]), (0, &"quiet".into(), &0.into()));
+    let (code, doc, _) = f.fire(Some("t3"));
+    assert_eq!(
+        (code, &doc["outcome"], &doc["agents_started"]),
+        (0, &"quiet".into(), &0.into())
+    );
     assert_eq!(f.calls("t3"), "");
     lines_end(&f.ok_log(), &["quiet check printed nothing"]);
 }
 
 #[test]
 fn output_starts_one_t3_agent_with_the_output_as_data() {
-    let f = Fire::new(Some("#!/bin/sh\nprintf 'item for %s\\n' \"$WIZLOOP_PARAM_REPO\"\n"));
+    let f = Fire::new(Some(
+        "#!/bin/sh\nprintf 'item for %s\\n' \"$WIZLOOP_PARAM_REPO\"\n",
+    ));
     f.bind(Starter::T3);
-    let (code, doc, _) = f.fire(Some("t3"), "0");
-    assert_eq!((code, &doc["outcome"], &doc["agents_started"]), (0, &"ok".into(), &1.into()));
+    let (code, doc, _) = f.fire(Some("t3"));
+    assert_eq!(
+        (code, &doc["outcome"], &doc["agents_started"]),
+        (0, &"ok".into(), &1.into())
+    );
     let project = f.project.canonicalize().unwrap();
     assert_eq!(
         f.calls("t3"),
@@ -128,13 +144,18 @@ fn output_starts_one_t3_agent_with_the_output_as_data() {
 
 #[test]
 fn a_harness_starter_gets_the_prompt_on_stdin_and_only_granted_names() {
-    let f = Fire::new(Some("#!/bin/sh\nprintf 'token:%s other:%s\\n' \"${SYN_TOKEN:+set}\" \"${SYN_OTHER:+set}\"\n"));
+    let f = Fire::new(Some(
+        "#!/bin/sh\nprintf 'token:%s other:%s\\n' \"${SYN_TOKEN:+set}\" \"${SYN_OTHER:+set}\"\n",
+    ));
     f.bind(Starter::Harness("syn"));
-    let (code, doc, _) = f.fire(Some("harness:syn"), "0");
+    let (code, doc, _) = f.fire(Some("harness:syn"));
     assert_eq!((code, &doc["outcome"]), (0, &"ok".into()));
     let calls = f.calls("syn-harness");
     assert!(calls.starts_with("argv:[--headless]\ntoken:set login:set other:\nstdin:Triage example-org/example-repo.\n"), "{calls}");
-    assert!(calls.contains("stdin:token:set other:\n"), "the check got only its grant: {calls}");
+    assert!(
+        calls.contains("stdin:token:set other:\n"),
+        "the check got only its grant: {calls}"
+    );
     assert_eq!(f.calls("t3"), "");
     lines_end(&f.ok_log(), &["ok agent started by harness:syn"]);
 }
@@ -143,7 +164,7 @@ fn a_harness_starter_gets_the_prompt_on_stdin_and_only_granted_names() {
 fn no_check_starts_one_agent() {
     let f = Fire::new(None);
     f.bind(Starter::T3);
-    let (code, _, _) = f.fire(Some("t3"), "0");
+    let (code, _, _) = f.fire(Some("t3"));
     assert_eq!(code, 0);
     assert!(f.calls("t3").contains("[Triage example-org/example-repo.]"));
     lines_end(&f.ok_log(), &["ok agent started by t3"]);
@@ -151,19 +172,57 @@ fn no_check_starts_one_agent() {
 
 #[test]
 fn refusals_and_failures_start_nothing_and_record_no_success() {
-    let cases: [(Option<&str>, Option<&str>, &str, i32, &str, &str); 6] = [
-        (Some("#!/bin/sh\nprintf x\n"), None, "0", 5, "refused", "cron-starter"),
-        (Some("#!/bin/sh\nprintf x\n"), Some("T3"), "0", 5, "refused", "cron-starter"),
-        (Some("#!/bin/sh\nprintf x\n"), Some("harness:syn"), "0", 5, "refused", "cron-starter"),
-        (Some("#!/bin/sh\nprintf x\nexit 3\n"), Some("t3"), "0", 5, "failed", "fire-check"),
-        (Some("#!/bin/sh\nwhile :; do :; done\n"), Some("t3"), "0", 5, "failed", "fire-check"),
-        (Some("printf x\n"), Some("t3"), "0", 5, "refused", "fire-check"),
+    let cases = [
+        (
+            Some("#!/bin/sh\nprintf x\n"),
+            None,
+            5,
+            "refused",
+            "cron-starter",
+        ),
+        (
+            Some("#!/bin/sh\nprintf x\n"),
+            Some("T3"),
+            5,
+            "refused",
+            "cron-starter",
+        ),
+        (
+            Some("#!/bin/sh\nprintf x\n"),
+            Some("harness:syn"),
+            5,
+            "refused",
+            "cron-starter",
+        ),
+        (
+            Some("#!/bin/sh\nprintf x\nexit 3\n"),
+            Some("t3"),
+            5,
+            "failed",
+            "fire-check",
+        ),
+        (
+            Some("#!/bin/sh\nwhile :; do :; done\n"),
+            Some("t3"),
+            5,
+            "failed",
+            "fire-check",
+        ),
+        (Some("printf x\n"), Some("t3"), 5, "refused", "fire-check"),
     ];
-    for (check, starter, exit, code, outcome, refusal) in cases {
+    for (check, starter, code, outcome, refusal) in cases {
         let f = Fire::new(check);
         f.bind(Starter::T3);
-        let (got, doc, _) = f.fire(starter, exit);
-        assert_eq!((got, doc["outcome"].as_str(), doc["refusal"]["code"].as_str()), (code, Some(outcome), Some(refusal)), "{doc:#}");
+        let (got, doc, _) = f.fire(starter);
+        assert_eq!(
+            (
+                got,
+                doc["outcome"].as_str(),
+                doc["refusal"]["code"].as_str()
+            ),
+            (code, Some(outcome), Some(refusal)),
+            "{doc:#}"
+        );
         assert_eq!(doc["agents_started"], 0);
         assert_eq!((f.calls("t3"), f.ok_log()), (String::new(), String::new()));
     }
@@ -173,8 +232,19 @@ fn refusals_and_failures_start_nothing_and_record_no_success() {
 fn a_failed_starter_records_no_ok_line() {
     let f = Fire::new(Some("#!/bin/sh\nprintf x\n"));
     f.bind(Starter::T3);
-    let (code, doc, _) = f.fire(Some("t3"), "7");
-    assert_eq!((code, doc["outcome"].as_str(), doc["agents_started"].as_u64()), (5, Some("failed"), Some(1)));
+    place::place_script(
+        &f.sb.0.join("bin/t3"),
+        &RECORD.replace("exit 0\n", "exit 7\n"),
+    );
+    let (code, doc, _) = f.fire(Some("t3"));
+    assert_eq!(
+        (
+            code,
+            doc["outcome"].as_str(),
+            doc["agents_started"].as_u64()
+        ),
+        (5, Some("failed"), Some(1))
+    );
     assert_eq!(doc["refusal"]["message"], "the starter exited 7");
     assert_eq!(f.calls("t3").matches("argv:").count(), 1);
     assert_eq!(f.ok_log(), "");
@@ -185,37 +255,69 @@ fn a_missing_or_changed_binding_refuses_and_a_retry_keeps_the_log() {
     let f = Fire::new(Some("#!/bin/sh\nprintf x\n"));
     let at = locate(&f.project, ID).unwrap();
     fs::create_dir_all(&at.state).unwrap();
-    fs::write(at.ok_log(), "2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n").unwrap();
-    let (code, doc, _) = f.fire(Some("t3"), "0");
-    assert_eq!((code, doc["refusal"]["code"].as_str()), (5, Some("fire-binding")));
+    fs::write(
+        at.ok_log(),
+        "2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n",
+    )
+    .unwrap();
+    let (code, doc, _) = f.fire(Some("t3"));
+    assert_eq!(
+        (code, doc["refusal"]["code"].as_str()),
+        (5, Some("fire-binding"))
+    );
     assert_eq!(f.calls("t3"), "");
 
     f.bind(Starter::T3);
     fs::write(f.project.join("loops/syn.md"), "---\nchanged\n").unwrap();
-    let (code, doc, _) = f.fire(Some("t3"), "0");
-    assert_eq!((code, doc["refusal"]["field"].as_str()), (5, Some("binding.loop_sha256")));
+    let (code, doc, _) = f.fire(Some("t3"));
+    assert_eq!(
+        (code, doc["refusal"]["field"].as_str()),
+        (5, Some("binding.loop_sha256"))
+    );
 
     let f2 = Fire::new(Some("#!/bin/sh\nprintf x\n"));
     fs::create_dir_all(locate(&f2.project, ID).unwrap().state).unwrap();
-    fs::write(locate(&f2.project, ID).unwrap().ok_log(), "2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n").unwrap();
+    fs::write(
+        locate(&f2.project, ID).unwrap().ok_log(),
+        "2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n",
+    )
+    .unwrap();
     f2.bind(Starter::T3);
-    let (code, _, _) = f2.fire(Some("t3"), "0");
+    let (code, _, _) = f2.fire(Some("t3"));
     assert_eq!(code, 0);
     assert_eq!(f2.calls("t3").matches("argv:").count(), 1);
     let log = f2.ok_log();
-    assert!(log.starts_with("2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n"), "{log}");
-    assert!(log.lines().nth(1).unwrap().ends_with(" syn-fire ok agent started by t3"));
+    assert!(
+        log.starts_with("2030-01-01T00:00:00Z syn-fire quiet check printed nothing\n"),
+        "{log}"
+    );
+    assert!(
+        log.lines()
+            .nth(1)
+            .unwrap()
+            .ends_with(" syn-fire ok agent started by t3")
+    );
 }
 
 #[test]
 fn a_repeated_harness_row_is_refused_before_the_check_runs() {
     let f = Fire::new(Some("#!/bin/sh\nprintf ran > \"$HOME.ran\"\nprintf x\n"));
     let row = "{\"command\": [\"/bin/false\"], \"login\": [], \"agent\": {\"provider\": \"p\", \"model\": \"m\", \"reasoning\": \"r\"}}";
-    fs::write(f.project.join(".openwiz/harnesses.json"), format!("{{\"syn\": {row}, \"syn\": {row}}}")).unwrap();
+    fs::write(
+        f.project.join(".openwiz/harnesses.json"),
+        format!("{{\"syn\": {row}, \"syn\": {row}}}"),
+    )
+    .unwrap();
     f.bind(Starter::Harness("syn"));
-    let (code, doc, _) = f.fire(Some("harness:syn"), "0");
-    assert_eq!((code, doc["refusal"]["code"].as_str()), (5, Some("fire-starter")));
-    assert_eq!(doc["refusal"]["message"], "more than one local harness row has the starter's name");
+    let (code, doc, _) = f.fire(Some("harness:syn"));
+    assert_eq!(
+        (code, doc["refusal"]["code"].as_str()),
+        (5, Some("fire-starter"))
+    );
+    assert_eq!(
+        doc["refusal"]["message"],
+        "more than one local harness row has the starter's name"
+    );
     assert!(!f.sb.0.join("home.ran").exists());
     assert_eq!(f.ok_log(), "");
 }
