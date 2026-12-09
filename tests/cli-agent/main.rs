@@ -29,6 +29,7 @@ mod init;
 mod loop_actions;
 mod loop_apply;
 mod loop_export;
+mod loop_new;
 mod loop_plan;
 mod loop_t3;
 mod loop_validate;
