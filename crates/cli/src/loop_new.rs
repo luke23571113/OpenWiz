@@ -144,6 +144,9 @@ fn parse_new(args: &[OsString]) -> Result<NewArgs, String> {
     if runner == Some(Runner::GithubActions) && repo_dir.is_none() {
         return Err("loop new --runner github-actions needs --repo-dir <dir>".to_owned());
     }
+    if runner != Some(Runner::GithubActions) && repo_dir.is_some() {
+        return Err("loop new --repo-dir requires --runner github-actions".to_owned());
+    }
     if runner == Some(Runner::GithubActions) && project.is_some() {
         return Err("loop new cannot combine --runner github-actions with --project".to_owned());
     }
@@ -219,6 +222,122 @@ fn write_new_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), (i32, String
     Ok(())
 }
 
+fn check_no_symlink_ancestors(base: &Path, rel: &str) -> Result<(), (i32, &'static str, String)> {
+    let mut cur = base.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+            Ok(_) => {
+                return Err((
+                    1,
+                    "write_failed",
+                    format!("{} is not a real directory", cur.display()),
+                ));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err((
+                    1,
+                    "read_failed",
+                    format!("could not inspect {}: {e}", cur.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_repo_target(
+    canonical_repo: &Path,
+    draft_id: &str,
+    explicit_out: Option<&str>,
+) -> Result<(String, PathBuf, String), (i32, &'static str, String)> {
+    let default_rel = if canonical_repo.join("loops").is_dir() {
+        format!("loops/{draft_id}.md")
+    } else {
+        format!("{draft_id}.md")
+    };
+    let raw = explicit_out.unwrap_or(&default_rel);
+    let raw_path = Path::new(raw);
+    let repo_rel = if raw_path.is_absolute() {
+        let mut suffix = Vec::new();
+        let mut cursor = raw_path;
+        let canonical_ancestor = loop {
+            if let Ok(canon) = fs::canonicalize(cursor) {
+                break canon;
+            }
+            let Some(name) = cursor.file_name().and_then(|n| n.to_str()) else {
+                return Err((5, "refused", format!("{raw} must stay inside --repo-dir")));
+            };
+            suffix.push(name.to_owned());
+            let Some(parent) = cursor.parent() else {
+                return Err((5, "refused", format!("{raw} must stay inside --repo-dir")));
+            };
+            cursor = parent;
+        };
+        let mut resolved = canonical_ancestor;
+        for part in suffix.into_iter().rev() {
+            resolved.push(part);
+        }
+        let Ok(stripped) = resolved.strip_prefix(canonical_repo) else {
+            return Err((5, "refused", format!("{raw} must stay inside --repo-dir")));
+        };
+        let rel = stripped
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        actions::normalize_repo_path(&rel)
+            .ok_or_else(|| (5, "refused", format!("{raw} must stay inside --repo-dir")))?
+    } else {
+        actions::normalize_repo_path(raw)
+            .ok_or_else(|| (5, "refused", format!("{raw} must stay inside --repo-dir")))?
+    };
+    check_no_symlink_ancestors(canonical_repo, &repo_rel)?;
+    let target = canonical_repo.join(&repo_rel);
+    Ok((repo_rel.clone(), target, repo_rel))
+}
+
+fn extract_apply_error(code: i32, sub_err: &[u8], val: &Value) -> String {
+    let mut parts = Vec::new();
+    let err_text = String::from_utf8_lossy(sub_err);
+    for line in err_text.lines() {
+        let trimmed = line.trim();
+        let cleaned = trimmed
+            .strip_prefix("openwiz: loop apply: ")
+            .unwrap_or(trimmed);
+        if !cleaned.is_empty() && !parts.iter().any(|p| p == cleaned) {
+            parts.push(cleaned.to_owned());
+        }
+    }
+    if let Some(msg) = val
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        && !msg.trim().is_empty()
+        && !parts.iter().any(|p| p == msg.trim())
+    {
+        parts.push(msg.trim().to_owned());
+    }
+    if let Some(refusals) = val.get("refusals").and_then(Value::as_array) {
+        for r in refusals {
+            if let Some(msg) = r.get("message").and_then(Value::as_str)
+                && !msg.trim().is_empty()
+                && !parts.iter().any(|p| p == msg.trim())
+            {
+                parts.push(msg.trim().to_owned());
+            }
+        }
+    }
+    if parts.is_empty() {
+        format!("apply exited with code {code}")
+    } else {
+        parts.join("; ")
+    }
+}
+
 pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     if help_flag(args) {
         let body = crate::response::help(json_flag(args), NEW_USAGE.to_owned());
@@ -243,13 +362,41 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         Err(err) => return fail(parsed.json, stdout, stderr, 2, "usage", err.0),
     };
     let markdown = draft.render_markdown();
-    let default_rel = if Path::new("loops").is_dir() {
-        format!("loops/{}.md", draft.id)
+
+    let canonical_repo = if parsed.runner == Some(Runner::GithubActions) {
+        let repo_raw = parsed.repo_dir.as_deref().unwrap_or(".");
+        match fs::canonicalize(repo_raw) {
+            Ok(p) if p.is_dir() => Some(p),
+            _ => {
+                return fail(
+                    parsed.json,
+                    stdout,
+                    stderr,
+                    1,
+                    "read_failed",
+                    format!("--repo-dir {repo_raw} is not a readable directory"),
+                );
+            }
+        }
     } else {
-        format!("{}.md", draft.id)
+        None
     };
-    let shown_path = parsed.out.clone().unwrap_or(default_rel);
-    let target_path = PathBuf::from(&shown_path);
+
+    let (shown_path, target_path, repo_rel) = if let Some(ref repo) = canonical_repo {
+        match resolve_repo_target(repo, &draft.id, parsed.out.as_deref()) {
+            Ok(resolved) => resolved,
+            Err((code, kind, msg)) => return fail(parsed.json, stdout, stderr, code, kind, msg),
+        }
+    } else {
+        let default_rel = if Path::new("loops").is_dir() {
+            format!("loops/{}.md", draft.id)
+        } else {
+            format!("{}.md", draft.id)
+        };
+        let shown = parsed.out.clone().unwrap_or(default_rel);
+        let target = PathBuf::from(&shown);
+        (shown.clone(), target, shown)
+    };
 
     let validated = loop_files::read_loop(markdown.as_bytes(), &mut |_| {
         loop_files::CheckText::NotFound
@@ -277,26 +424,12 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         );
     }
 
-    let (plan_value, plan_code) = if parsed.runner == Some(Runner::GithubActions) {
-        let repo_raw = parsed.repo_dir.as_deref().unwrap_or(".");
-        let canonical = match fs::canonicalize(repo_raw) {
-            Ok(p) if p.is_dir() => p,
-            _ => {
-                return fail(
-                    parsed.json,
-                    stdout,
-                    stderr,
-                    1,
-                    "read_failed",
-                    format!("--repo-dir {repo_raw} is not a readable directory"),
-                );
-            }
-        };
-        let harnesses = match loop_plan::load_harnesses(&canonical, parsed.harnesses.as_deref()) {
+    let (plan_value, plan_code) = if let Some(ref canonical) = canonical_repo {
+        let harnesses = match loop_plan::load_harnesses(canonical, parsed.harnesses.as_deref()) {
             Ok(h) => h,
             Err(why) => return fail(parsed.json, stdout, stderr, 1, "read_failed", why),
         };
-        let workflows = match loop_plan::read_workflows(&canonical) {
+        let workflows = match loop_plan::read_workflows(canonical) {
             Ok(w) => w,
             Err(why) => return fail(parsed.json, stdout, stderr, 1, "read_failed", why),
         };
@@ -310,9 +443,8 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
                 "generated loop file could not be mapped for GitHub Actions".to_owned(),
             );
         };
-        let repo_rel = shown_path.trim_start_matches("./");
         match actions::plan(&actions::PlanRequest {
-            file: repo_rel,
+            file: &repo_rel,
             loop_file: &input,
             starter: parsed.starter.as_deref(),
             harnesses: &harnesses,
@@ -407,49 +539,90 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         return fail(parsed.json, stdout, stderr, code, kind, msg);
     }
 
-    let (applied, apply_value, apply_code) = if parsed.runner == Some(Runner::GithubActions) {
-        let apply_args = Args {
-            command: Command::Apply,
-            operands: vec![draft.id.clone()],
-            catalog: false,
-            project: None,
-            context: None,
-            out: None,
-            file: Some(shown_path.clone()),
-            adopt: vec![],
-            repo_dir: parsed.repo_dir.clone(),
-            starter: parsed.starter.clone(),
-            utc: parsed.utc,
-            harnesses: parsed.harnesses.clone(),
-            json: true,
+    let (applied, apply_value, apply_code, apply_err) =
+        if parsed.runner == Some(Runner::GithubActions) {
+            let apply_args = Args {
+                command: Command::Apply,
+                operands: vec![draft.id.clone()],
+                catalog: false,
+                project: None,
+                context: None,
+                out: None,
+                file: Some(repo_rel.clone()),
+                adopt: vec![],
+                repo_dir: parsed.repo_dir.clone(),
+                starter: parsed.starter.clone(),
+                utc: parsed.utc,
+                harnesses: parsed.harnesses.clone(),
+                json: true,
+            };
+            let (mut sub_out, mut sub_err) = (Vec::new(), Vec::new());
+            let code = loop_apply::run_github_actions(&apply_args, &mut sub_out, &mut sub_err);
+            let val = serde_json::from_slice::<Value>(&sub_out).unwrap_or(Value::Null);
+            let err_msg = (code != 0).then(|| extract_apply_error(code, &sub_err, &val));
+            (code == 0, Some(val), code, err_msg)
+        } else if parsed.project.is_some() {
+            let apply_args = Args {
+                command: Command::Apply,
+                operands: vec![draft.id.clone()],
+                catalog: false,
+                project: parsed.project.clone(),
+                context: None,
+                out: None,
+                file: Some(shown_path.clone()),
+                adopt: vec![],
+                repo_dir: None,
+                starter: None,
+                utc: false,
+                harnesses: None,
+                json: true,
+            };
+            let (mut sub_out, mut sub_err) = (Vec::new(), Vec::new());
+            let code = loop_apply::run(&apply_args, &mut sub_out, &mut sub_err);
+            let val = serde_json::from_slice::<Value>(&sub_out).unwrap_or(Value::Null);
+            let err_msg = (code != 0).then(|| extract_apply_error(code, &sub_err, &val));
+            (code == 0, Some(val), code, err_msg)
+        } else {
+            (false, None, 0, None)
         };
-        let (mut sub_out, mut sub_err) = (Vec::new(), Vec::new());
-        let code = loop_apply::run_github_actions(&apply_args, &mut sub_out, &mut sub_err);
-        let val = serde_json::from_slice::<Value>(&sub_out).unwrap_or(Value::Null);
-        (code == 0, Some(val), code)
-    } else if parsed.project.is_some() {
-        let apply_args = Args {
-            command: Command::Apply,
-            operands: vec![draft.id.clone()],
-            catalog: false,
-            project: parsed.project.clone(),
-            context: None,
-            out: None,
-            file: Some(shown_path.clone()),
-            adopt: vec![],
-            repo_dir: None,
-            starter: None,
-            utc: false,
-            harnesses: None,
-            json: true,
+
+    if apply_code != 0 {
+        let reason = apply_err.unwrap_or_else(|| format!("apply exited with code {apply_code}"));
+        let (written_after, cleanup_note) = if apply_code == 6 {
+            (
+                true,
+                format!("kept {shown_path} because apply outcome is unknown"),
+            )
+        } else {
+            match fs::remove_file(&target_path) {
+                Ok(()) => (false, format!("removed {shown_path} so you can retry")),
+                Err(e) => (true, format!("could not remove {shown_path}: {e}")),
+            }
         };
-        let (mut sub_out, mut sub_err) = (Vec::new(), Vec::new());
-        let code = loop_apply::run(&apply_args, &mut sub_out, &mut sub_err);
-        let val = serde_json::from_slice::<Value>(&sub_out).unwrap_or(Value::Null);
-        (code == 0, Some(val), code)
-    } else {
-        (false, None, 0)
-    };
+        let _ = writeln!(
+            stderr,
+            "openwiz: loop new: apply failed: {}; {}",
+            esc(&reason),
+            esc(&cleanup_note)
+        );
+        if parsed.json {
+            let doc = json!({
+                "schema": "openwiz.loop-new.v1",
+                "id": draft.id,
+                "path": shown_path,
+                "written": written_after,
+                "applied": false,
+                "loop_file": markdown,
+                "plan": plan_value,
+                "apply": apply_value,
+                "error": {"kind": "apply_failed", "message": reason},
+            });
+            if writeln!(stdout, "{doc}").is_err() {
+                return 1;
+            }
+        }
+        return apply_code;
+    }
 
     let doc = json!({
         "schema": "openwiz.loop-new.v1",
@@ -473,5 +646,5 @@ pub fn run(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
     } else {
         writeln!(stdout, "{shown_path}: written (id {})", draft.id).is_ok()
     };
-    if ok { apply_code } else { 1 }
+    if ok { 0 } else { 1 }
 }

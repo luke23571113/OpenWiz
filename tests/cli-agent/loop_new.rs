@@ -616,8 +616,8 @@ fn loop_new_apply_failure_surfaces_error_rolls_back_file_and_allows_retry() {
     let refuse_scenario = json!({
         "synthetic_assumptions": ["UL1 synthetic Cloudroom refusal"],
         "responses": [
-            {"argv": ["loop", "list", "--json"], "exit_code": 0, "stdout": "{\"automations\":[]}", "stderr": ""},
-            {"any_loop_write": "create", "exit_code": 1, "stdout": "", "stderr": "quota exceeded"}
+            {"argv": ["loop", "list", "--json"], "exit": 0, "stdout": "{\"automations\":[]}", "stderr": ""},
+            {"any_loop_write": "create", "exit": 1, "stdout": "", "stderr": "quota exceeded"}
         ]
     });
     fs::write(root_cr.join("refuse.json"), refuse_scenario.to_string()).unwrap();
@@ -635,7 +635,10 @@ fn loop_new_apply_failure_surfaces_error_rolls_back_file_and_allows_retry() {
     fs::remove_file(bin_cr.join("room-cli")).unwrap();
     place::place_script(
         &bin_cr.join("room-cli"),
-        &format!("#!/bin/sh\nexec '{}/fake-room-cli' \"$@\"\n", bin_cr.display()),
+        &format!(
+            "#!/bin/sh\nexec '{}/fake-room-cli' \"$@\"\n",
+            bin_cr.display()
+        ),
     );
     let _ = dirs::private_dir(root_cr.join("tmp"));
 

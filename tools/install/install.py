@@ -361,8 +361,11 @@ DEFAULT_FLEET_WAKE = (
     'priority: 2\n'
     '---\n'
     "Check this project's active fleet and advance any ready work, reviews, or merges\n"
-    'according to its fleet settings. Edit this file to change the cadence, prompt,\n'
-    'or target host, or turn it off with `openwiz loop off fleet-wake`.\n'
+    'according to its fleet settings. Edit this file to change the cadence or prompt\n'
+    'and re-run `openwiz loop apply fleet-wake`. To turn it off, pause or remove its\n'
+    'schedule on your host (`room-cli loop pause <loop-id>` on Cloudroom, or disable\n'
+    'or delete `.github/workflows/wizloop-fleet-wake.yml` on GitHub Actions) and keep\n'
+    'an edited note in this file so updates leave it untouched.\n'
 ).encode('utf-8')
 
 

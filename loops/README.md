@@ -9,9 +9,11 @@ User-owned WizLoops Markdown files (such as [`fleet-wake.md`](fleet-wake.md),
 the default fleet wake-up loop) follow
 [`contracts/wizloops-loop.v1.md`](../contracts/wizloops-loop.v1.md) and are
 managed with `openwiz loop new|validate|plan|apply|export`. These defaults are
-starting files that you own: edit their cadence or prompt, turn them off, or
-replace them at any time. Updates and reinstalls keep edited loop files
-unchanged and report what they left alone.
+starting files that you own: edit their cadence or prompt and re-apply, replace
+them, or turn them off on their host (`room-cli loop pause <loop-id>` on
+Cloudroom, or disable/delete `.github/workflows/wizloop-<id>.yml` on GitHub
+Actions) while keeping an edited file. Updates and reinstalls keep edited loop
+files unchanged and report what they left alone.
 
 To propose a loop, an agent writes a definition and opens a pull request.
 Jake confirms it once, including its trigger, authority and off switch;
