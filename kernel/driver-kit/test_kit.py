@@ -2091,7 +2091,8 @@ class Kit(unittest.TestCase):
         plan = {}
         for name, part in map(json.loads, p.stdout.splitlines()):
             plan.setdefault(name, []).append(part)
-        self.assertEqual(sorted(plan), sorted('Kit.' + n for n in unittest.defaultTestLoader.getTestCaseNames(Kit)))
+        self.assertEqual(sorted(plan), sorted([c.__name__ + '.' + n for c in (Kit, AdapterTestHelpers)
+                                               for n in unittest.defaultTestLoader.getTestCaseNames(c)]))
         split = {name: parts for name, parts in plan.items() if parts != ['']}
         self.assertEqual(sorted(map(len, split.values())), [2, 2, 2, 2, 4, 4, 6, 8], 'the split tests')
         for name, parts in split.items():
